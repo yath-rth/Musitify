@@ -40,7 +40,7 @@ val repositoryModule = module {
     }
     single { IdManager(get()) }
     single { SyncLibraryReconciler(get(), get(), get(), get(), get()) }
-    single<DownloadLibrary> { LibraryDownloadAdapter(get(), get()) }
+    single<DownloadLibrary> { LibraryDownloadAdapter(get(), get(), get()) }
     // Replaced by the network port (ActionController) — a later module definition overrides this.
     single<SyncGateway> { NoOpSyncGateway }
 

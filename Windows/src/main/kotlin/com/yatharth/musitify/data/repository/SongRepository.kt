@@ -188,6 +188,8 @@ class SongRepository(
         return songDao.getSongsByUrls(urls)
     }
 
+    suspend fun getSongByUuid(uuid: String): Song? = songDao.getSongByUuid(uuid)
+
     suspend fun updateSong(song: Song, record: Boolean = true) {
         if (record) {
             val oldSong = songDao.getSongById(song.id)
