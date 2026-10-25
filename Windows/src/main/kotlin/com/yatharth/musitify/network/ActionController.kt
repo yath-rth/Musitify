@@ -28,7 +28,10 @@ import java.io.IOException
  *
  * Desktop fixes:
  *  - base URL comes from setting `server_url` (default `http://localhost:8080`);
- *  - pushed actions are marked synced, only after a 2xx;
+ *  - the outbox is pushed in [pushBatchSize] chunks (oldest `createdAt` first) and each chunk is
+ *    marked synced right after its 2xx: the server rejects a whole batch that contains any
+ *    already-seen `actionUuid`, so a failure later on never re-sends accepted actions. Nothing to
+ *    push → no request;
  *  - the pull cursor (max server `localId` received) is persisted in `sync_cursor` and sent;
  *  - echoes are skipped: actions whose `actionUuid` already exists locally, and actions that carry
  *    this device's id; new remote actions are stored (isSynced = true) so they are applied once;
@@ -41,43 +44,54 @@ class ActionController(
     private val actionRepository: ActionRepository,
     private val remoteChangesManager: RemoteChangesManager,
     private val client: OkHttpClient = OkHttpClient(),
+    private val pushBatchSize: Int = PUSH_BATCH_SIZE,
 ) : SyncGateway {
 
     private val tag = "ActionController"
 
-    override suspend fun pushActions(): Int {
+    override suspend fun pushActions(onProgress: (done: Int, total: Int) -> Unit): Int {
+        val unsyncedActions = actionRepository.getUnsyncedActionsInOrder()
+        if (unsyncedActions.isEmpty()) return 0
         val deviceId = SyncConfig.deviceId(settingsRepository)
-        val unsyncedActions = actionRepository.getUnsyncedActions()
+        val url = SyncConfig.endpoint(settingsRepository, ACTIONS_PATH)
+        val total = unsyncedActions.size
+        var pushed = 0
+        onProgress(0, total)
 
-        val actionPayload = PushActionsPayload(
-            deviceId = deviceId,
-            actions = unsyncedActions.map { it.withoutNullUuids() }
-        )
+        for (chunk in unsyncedActions.chunked(pushBatchSize.coerceAtLeast(1))) {
+            val actionPayload = PushActionsPayload(
+                deviceId = deviceId,
+                actions = chunk.map { it.withoutNullUuids() }
+            )
+            val request = Request.Builder()
+                .url(url)
+                .post(SyncConfig.encodeJson.encodeToString(actionPayload).toRequestBody(SyncConfig.JSON))
+                .build()
 
-        val request = Request.Builder()
-            .url(SyncConfig.endpoint(settingsRepository, ACTIONS_PATH))
-            .post(SyncConfig.encodeJson.encodeToString(actionPayload).toRequestBody(SyncConfig.JSON))
-            .build()
-
-        withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Sync failed: ${response.code} ${response.body.string()}")
+            withContext(Dispatchers.IO) {
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IOException("Sync failed: ${response.code} ${response.body.string()}")
+                        }
+                        println("$tag: Server response: ${response.body.string()}")
                     }
-                    println("$tag: Server response: ${response.body.string()}")
+                } catch (e: IOException) {
+                    val base = if (e.message?.startsWith("Sync failed") == true) e.message!!
+                    else "Sync failed: ${e.message ?: e.javaClass.simpleName}"
+                    val msg = if (pushed > 0) "$base (pushed $pushed of $total)" else base
+                    throw if (msg == e.message) e else IOException(msg, e)
                 }
-            } catch (e: IOException) {
-                throw if (e.message?.startsWith("Sync failed") == true) e
-                else IOException("Sync failed: ${e.message ?: e.javaClass.simpleName}", e)
             }
-        }
 
-        actionRepository.markSynced(unsyncedActions.map { it.actionUuid })
-        return unsyncedActions.size
+            actionRepository.markSynced(chunk.map { it.actionUuid })
+            pushed += chunk.size
+            onProgress(pushed, total)
+        }
+        return pushed
     }
 
-    override suspend fun pullActions(): Int {
+    override suspend fun pullActions(onApplyProgress: (done: Int, total: Int) -> Unit): Int {
         val lastFetchedId = actionRepository.getLastCursor()
         val url = SyncConfig.endpoint(settingsRepository, ACTIONS_PATH).newBuilder()
             .addQueryParameter("lastFetchedActionId", lastFetchedId.toString())
@@ -127,7 +141,7 @@ class ActionController(
         // Stored as synced so later pulls (or a lost cursor) never apply them twice.
         actionRepository.insertRemoteActions(newActions.filter { it.actionUuid.isNotBlank() })
         if (newActions.isNotEmpty()) {
-            remoteChangesManager.apply(newActions)
+            remoteChangesManager.apply(newActions, onApplyProgress)
         }
         remoteChangesManager.generateMissingCovers()
 
@@ -153,5 +167,8 @@ class ActionController(
 
     private companion object {
         const val ACTIONS_PATH = "actions"
+
+        /** Small batches: one already-seen actionUuid makes the server reject the whole batch. */
+        const val PUSH_BATCH_SIZE = 50
     }
 }

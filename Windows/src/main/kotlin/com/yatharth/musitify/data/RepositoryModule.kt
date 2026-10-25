@@ -9,6 +9,7 @@ import com.yatharth.musitify.data.repository.SettingsRepository
 import com.yatharth.musitify.data.repository.SongRepository
 import com.yatharth.musitify.data.repository.StatsRepository
 import com.yatharth.musitify.data.repository.SyncGateway
+import com.yatharth.musitify.data.repository.SyncLibraryReconciler
 import com.yatharth.musitify.data.viewmodel.AddSongsViewModel
 import com.yatharth.musitify.data.viewmodel.HomeScreenViewModel
 import com.yatharth.musitify.data.viewmodel.PlaybackControllerViewModel
@@ -18,6 +19,7 @@ import com.yatharth.musitify.engine.AudioPlayer
 import com.yatharth.musitify.engine.DownloadLibrary
 import com.yatharth.musitify.engine.EnginePaths
 import com.yatharth.musitify.engine.engineModule
+import com.yatharth.musitify.network.SyncManager
 import com.yatharth.musitify.network.syncModule
 import com.yatharth.musitify.platform.AppPaths
 import com.yatharth.musitify.service.IdManager
@@ -38,7 +40,10 @@ val repositoryModule = module {
         MediaControllerRepository(get(), get(), get(), get(), playerProvider = { get<AudioPlayer>() })
     }
     single { IdManager(get()) }
-    single<DownloadLibrary> { LibraryDownloadAdapter(get(), get()) }
+    single { SyncLibraryReconciler(get(), get(), get(), get(), get()) }
+    // App-wide sync runner (own scope). Uses whichever SyncGateway wins (syncModule overrides the no-op).
+    single { SyncManager(get(), get(), get()) }
+    single<DownloadLibrary> { LibraryDownloadAdapter(get(), get(), get()) }
     // Replaced by the network port (ActionController) — a later module definition overrides this.
     single<SyncGateway> { NoOpSyncGateway }
 

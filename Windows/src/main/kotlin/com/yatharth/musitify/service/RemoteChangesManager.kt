@@ -31,7 +31,11 @@ import java.util.UUID
  *    second relation for the same (song, playlist);
  *  - PLAYLIST_SONG_REORDERED moves the song named by `songUuid` (idempotent) and only falls back
  *    to `from_position` when that song is not found;
- *  - "already applied" situations (song exists, playlist exists, relation gone) are no-ops.
+ *  - "already applied" situations (song exists, playlist exists, relation gone) are no-ops;
+ *  - SONG_LIKED never downloads here (a pull must not wait on downloads): the song is fetched
+ *    later by a SYNC download job built from the action log (`SyncLibraryReconciler`);
+ *  - SONG_ADDED_TO_PLAYLIST for a song that isn't local yet is skipped silently: the log is
+ *    replayed for that song once its download lands (`LibraryDownloadAdapter.persistSyncedSong`).
  * Nothing here records a local action.
  */
 class RemoteChangesManager(
@@ -44,11 +48,17 @@ class RemoteChangesManager(
 
     private val tag = "RemoteChanges"
 
-    /** Returns how many actions were applied without error. */
-    suspend fun apply(actions: List<SyncAction>): Int {
+    /**
+     * Returns how many actions were applied without error. [onProgress] is called after each
+     * action with (done, total).
+     */
+    suspend fun apply(
+        actions: List<SyncAction>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int {
         var applied = 0
         val touchedPlaylists = mutableSetOf<Int>()
-        for (action in actions) {
+        actions.forEachIndexed { index, action ->
             try {
                 applyOne(action, touchedPlaylists)
                 applied++
@@ -57,6 +67,7 @@ class RemoteChangesManager(
             } catch (e: Exception) {
                 System.err.println("$tag: ${action.type} ${action.actionUuid} skipped: ${e.message}")
             }
+            onProgress(index + 1, actions.size)
         }
         // Covers depend on the playlist's songs, so re-render once per touched playlist.
         for (playlistId in touchedPlaylists) {
@@ -89,16 +100,9 @@ class RemoteChangesManager(
 
         when (action.type) {
             ActionType.SONG_LIKED -> {
-                val url = payload.str("url") ?: throw IOException("Url not provided for song")
-                if (resolveSong(songUuid, url) != null) return
-                val downloadedAt = payload.str("downloaded_at")?.toLongOrNull()
-                    ?: System.currentTimeMillis()
-                songRepository.downloadSong(
-                    url = url,
-                    downloaded_at = downloadedAt,
-                    songUUID = songUuid.toUuidOrNull() ?: UUID.randomUUID(),
-                    record = false
-                ) ?: throw IOException("Download failed for $url")
+                // Bookkeeping only: the action is in the log; SyncLibraryReconciler lists the
+                // missing song and the download queue fetches it.
+                payload.str("url") ?: throw IOException("Url not provided for song")
             }
 
             ActionType.SONG_UNLIKED -> {
@@ -145,8 +149,8 @@ class RemoteChangesManager(
             }
 
             ActionType.SONG_ADDED_TO_PLAYLIST -> {
-                val song = resolveSong(songUuid, payload.str("url"))
-                    ?: throw IOException("Song doesnt exist $songUuid")
+                // Not local yet: applied from the log when the sync download stores the song.
+                val song = resolveSong(songUuid, payload.str("url")) ?: return
                 val playlist = resolvePlaylist(playlistUuid, null)
                     ?: throw IOException("Playlist doesnt exist $playlistUuid")
                 if (songToPlaylistDao.find(song.id, playlist.id) != null) return

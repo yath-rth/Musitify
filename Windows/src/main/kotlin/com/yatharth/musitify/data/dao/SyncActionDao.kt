@@ -43,4 +43,15 @@ interface SyncActionDao {
     /** Of the given action uuids, returns the ones that already exist locally (used to drop echoed actions on pull). */
     @Query("SELECT actionUuid FROM Actions WHERE actionUuid in (:actionUuids)")
     suspend fun getExistingActionUuids(actionUuids: List<String>): List<String>
+
+    /**
+     * Every action whose type is one of [types] (enum names, e.g. "SONG_LIKED"), oldest first by
+     * `createdAt` (ties: insertion order). Used to replay the log (latest action wins).
+     */
+    @Query("SELECT * FROM Actions WHERE type IN (:types) ORDER BY createdAt ASC, localId ASC")
+    suspend fun getByTypesOrdered(types: List<String>): List<SyncAction>
+
+    /** Unsynced actions in the order they happened (push order). */
+    @Query("SELECT * FROM Actions WHERE isSynced = 0 ORDER BY createdAt ASC, localId ASC")
+    suspend fun getUnsyncedByCreatedAt(): List<SyncAction>
 }

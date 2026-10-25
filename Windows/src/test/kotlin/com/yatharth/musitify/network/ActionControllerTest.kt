@@ -114,7 +114,8 @@ class ActionControllerTest {
         val song = addSong("song", "https://y/1", UUID.fromString("00000000-0000-0000-0000-000000000001"))
         actions.likedSong(song)
         // Legacy null uuid recorded as the literal "null" (Android SONG_UNLIKED path).
-        db.syncActionDao().insert(SyncAction(actionUuid = "u-2", type = ActionType.SONG_UNLIKED, songUuid = "null", createdAt = 99))
+        val laterAt = System.currentTimeMillis() + 60_000
+        db.syncActionDao().insert(SyncAction(actionUuid = "u-2", type = ActionType.SONG_UNLIKED, songUuid = "null", createdAt = laterAt))
         val liked = actions.getUnsyncedActions().first()
 
         server.enqueue(ok("{\"ok\":true}"))
@@ -129,15 +130,56 @@ class ActionControllerTest {
             """{"deviceId":"$DEVICE","actions":[""" +
                 """{"localId":${liked.localId},"actionUuid":"${liked.actionUuid}","type":"SONG_LIKED",""" +
                 """"songUuid":"00000000-0000-0000-0000-000000000001","payload":"$payload","createdAt":${liked.createdAt}},""" +
-                """{"localId":${liked.localId + 1},"actionUuid":"u-2","type":"SONG_UNLIKED","createdAt":99}]}""",
+                """{"localId":${liked.localId + 1},"actionUuid":"u-2","type":"SONG_UNLIKED","createdAt":$laterAt}]}""",
             req.body!!.utf8()
         )
         assertTrue(actions.getUnsyncedActions().isEmpty())
 
-        // Nothing left: the next push sends an empty list (as Android does).
-        server.enqueue(ok())
+        // Nothing left: no request at all (Android sent an empty list).
         assertEquals(0, controller.pushActions())
-        assertEquals("""{"deviceId":"$DEVICE","actions":[]}""", server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8())
+        assertEquals(1, server.requestCount)
+    }
+
+    private suspend fun recordActions(n: Int): List<String> {
+        val uuids = (1..n).map { "a-%03d".format(it) }
+        // Inserted in reverse so createdAt (not insertion order) decides the push order.
+        uuids.withIndex().reversed().forEach { (i, uuid) ->
+            db.syncActionDao().insert(SyncAction(actionUuid = uuid, type = ActionType.PLAYLIST_DELETED, playlistUuid = "p$i", createdAt = 1_000L + i))
+        }
+        return uuids
+    }
+
+    private fun pushedUuids(body: String): List<String> =
+        Regex("\"actionUuid\":\"([^\"]+)\"").findAll(body).map { it.groupValues[1] }.toList()
+
+    @Test
+    fun pushBatchesInCreatedAtOrderAndMarksEachChunk() = runBlocking {
+        val uuids = recordActions(120)
+        repeat(3) { server.enqueue(ok()) }
+        val progress = mutableListOf<Pair<Int, Int>>()
+        assertEquals(120, controller.pushActions { d, t -> progress += d to t })
+
+        val bodies = (1..3).map { server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8() }
+        assertEquals(listOf(50, 50, 20), bodies.map { pushedUuids(it).size })
+        assertEquals(uuids, bodies.flatMap(::pushedUuids))
+        assertEquals(listOf(0 to 120, 50 to 120, 100 to 120, 120 to 120), progress)
+        assertTrue(actions.getUnsyncedActions().isEmpty())
+    }
+
+    @Test
+    fun failedSecondChunkKeepsFirstChunkSynced() = runBlocking {
+        val uuids = recordActions(70)
+        server.enqueue(ok())
+        server.enqueue(MockResponse.Builder().code(404).body("duplicate").build())
+        val e = assertFailsWith<IOException> { controller.pushActions() }
+        assertEquals("Sync failed: 404 duplicate (pushed 50 of 70)", e.message)
+        assertEquals(uuids.drop(50), actions.getUnsyncedActions().map { it.actionUuid }.sorted())
+
+        // The retry only sends what is still unsynced.
+        server.takeRequest(5, TimeUnit.SECONDS); server.takeRequest(5, TimeUnit.SECONDS)
+        server.enqueue(ok())
+        assertEquals(20, controller.pushActions())
+        assertEquals(uuids.drop(50), pushedUuids(server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8()))
     }
 
     @Test
