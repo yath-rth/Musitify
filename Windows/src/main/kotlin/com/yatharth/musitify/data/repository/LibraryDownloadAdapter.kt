@@ -2,6 +2,8 @@ package com.yatharth.musitify.data.repository
 
 import com.yatharth.musitify.engine.DownloadLibrary
 import com.yatharth.musitify.engine.DownloadedSong
+import com.yatharth.musitify.engine.SyncDownloadItem
+import java.util.UUID
 
 /**
  * Engine [DownloadLibrary] backed by the repositories (replaces the persistence half of Android's
@@ -30,5 +32,14 @@ class LibraryDownloadAdapter(
         if (ordered.isEmpty()) return
         val playlistName = name.trim().ifEmpty { "Unknown Playlist" }
         playlistRepository.createPlaylistAndAddSongs(playlistName, ordered)
+    }
+
+    override suspend fun persistSyncedSong(song: DownloadedSong, item: SyncDownloadItem) {
+        songRepository.persistDownloadedSong(
+            song,
+            downloadedAt = item.downloadedAt,
+            songUUID = item.songUuid?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: UUID.randomUUID(),
+            record = false,
+        )
     }
 }
