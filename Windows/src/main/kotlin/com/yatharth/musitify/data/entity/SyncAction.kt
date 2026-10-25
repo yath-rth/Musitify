@@ -3,6 +3,8 @@ package com.yatharth.musitify.data.entity
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -25,6 +27,7 @@ enum class ActionType {
         Index(value = ["isSynced"])
     ]
 )
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SyncAction(
     @PrimaryKey(autoGenerate = true) val localId: Int = 0,
@@ -33,6 +36,11 @@ data class SyncAction(
     val songUuid: String? = null,
     val playlistUuid: String? = null,
     val payload: String? = null,
-    val createdAt: Long = System.currentTimeMillis(),
+    /**
+     * Always encoded: the default is re-evaluated at encode time, so an action pushed in the same
+     * millisecond it was created would otherwise be sent without `createdAt` (the server's
+     * conflict clock).
+     */
+    @EncodeDefault val createdAt: Long = System.currentTimeMillis(),
     val isSynced: Boolean = false
 )
