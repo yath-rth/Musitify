@@ -194,6 +194,32 @@ class LibraryDownloadAdapterTest {
     }
 
     @Test
+    fun reusedFilesAreNeverDeleted() = runBlocking {
+        // Unliked meanwhile: the reused (pre-existing) files stay on disk.
+        logAction(ActionType.SONG_LIKED, "s", payload = """{"url":"https://y/4","downloaded_at":1}""", at = 1)
+        logAction(ActionType.SONG_UNLIKED, "s", at = 2)
+        val unliked = downloaded(4).copy(reused = true)
+        adapter.persistSyncedSong(unliked, SyncDownloadItem("https://y/4", "s", 1))
+        assertNull(db.songDao().getSongByUrl("https://y/4"))
+        assertTrue(File(unliked.audioPath).exists())
+
+        // Same url already in the library under another file: the reused file stays too.
+        adapter.persistSong(downloaded(5))
+        val other = File(paths.songsDir, "other.mp3").apply { writeText("y") }
+        val dup = downloaded(5).copy(audioPath = other.absolutePath, reused = true)
+        adapter.persistSyncedSong(dup, SyncDownloadItem("https://y/5", null, 1))
+        assertTrue(other.exists())
+
+        // Legacy merge keeps the reused file as well.
+        db.songDao().addSong(
+            Song(name = "legacy", artist = "x", length = 5, filePath = "keep.mp3", artPath = "keep.webp", timeHeard = 0, downloadedAt = 1, url = "legacy-9")
+        )
+        val legacy = downloaded(6, name = "legacy").copy(reused = true)
+        adapter.persistSong(legacy)
+        assertTrue(File(legacy.audioPath).exists())
+    }
+
+    @Test
     fun syncedSongPositionIsClampedToListEnd() = runBlocking {
         val pUuid = UUID.randomUUID()
         val pId = db.playlistDao().addPlaylist(Playlist(name = "P", createdAt = 1, uuid = pUuid)).toInt()
