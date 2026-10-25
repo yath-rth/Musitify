@@ -7,7 +7,9 @@ import com.yatharth.musitify.data.entity.PlaylistInfo
 import com.yatharth.musitify.data.entity.Song
 import com.yatharth.musitify.data.repository.PlaylistRepository
 import com.yatharth.musitify.data.repository.SongRepository
-import com.yatharth.musitify.data.repository.SyncGateway
+import com.yatharth.musitify.engine.DownloadJob
+import com.yatharth.musitify.network.SyncManager
+import com.yatharth.musitify.network.SyncStatus
 import com.yatharth.musitify.ui.elements.SortMode
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import kotlinx.coroutines.CancellationException
@@ -27,7 +29,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Port of Android `HomeScreenViewModel`. Android's SyncController/ActionController are replaced by
- * [SyncGateway] (bootstrap sync is commented out on Android anyway).
+ * the app-wide [SyncManager] (bootstrap sync is commented out on Android anyway); its progress is
+ * exposed as [syncStatus] / [syncJob] and each finished run is reported in [message].
  *
  * Desktop addition: failures of fire-and-forget actions (delete/rename/remove/sync), which crash
  * the app on Android, are caught and published in [message] (clear with [clearMessage]).
@@ -36,8 +39,14 @@ import kotlin.time.Duration.Companion.milliseconds
 class HomeScreenViewModel(
     private val songRepository: SongRepository,
     private val playlistRepository: PlaylistRepository,
-    private val actionController: SyncGateway,
+    private val syncManager: SyncManager,
 ) : ViewModel() {
+
+    /** Live library-sync phase (push / pull / apply / done / failed). */
+    val syncStatus: StateFlow<SyncStatus> = syncManager.status
+
+    /** The library-sync download job (active, else the latest one), or null. */
+    val syncJob: StateFlow<DownloadJob?> = syncManager.syncJob
 
     val allSongs: StateFlow<List<Song>> = songRepository.allSongs.stateIn(
         viewModelScope,
@@ -84,6 +93,12 @@ class HomeScreenViewModel(
 
     fun clearMessage() {
         _message.value = null
+    }
+
+    init {
+        viewModelScope.launch {
+            syncManager.results.collect { result -> SyncManager.messageFor(result)?.let { _message.value = it } }
+        }
     }
 
     fun createPlaylistWithSongs(name: String, songs: Set<Song>) {
@@ -199,19 +214,14 @@ class HomeScreenViewModel(
         launchReporting { playlistRepository.deletePlaylistById(id = index) }
     }
 
+    /** Push + pull + queue missing downloads, in [SyncManager]'s scope. Ignored while a sync runs. */
     fun syncLibrary() {
-        launchReporting {
-            val pushed = actionController.pushActions()
-            val pulled = actionController.pullActions()
-            _message.value = "Synced: pushed $pushed, pulled $pulled"
-        }
+        syncManager.sync()
     }
 
+    /** Pull only. Ignored while a sync runs. */
     fun fetchLibrary() {
-        launchReporting {
-            val pulled = actionController.pullActions()
-            _message.value = "Fetched: pulled $pulled"
-        }
+        syncManager.fetch()
     }
 
     fun reorderSongsInPlaylist(fromIndex: Int, toIndex: Int) {
