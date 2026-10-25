@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +95,7 @@ import com.yatharth.musitify.ui.elements.ShadowBox
 import com.yatharth.musitify.ui.elements.SleepTimerDialog
 import com.yatharth.musitify.ui.elements.SongContextMenuDialog
 import com.yatharth.musitify.ui.elements.SortIcon
+import com.yatharth.musitify.ui.elements.SyncIndicator
 import com.yatharth.musitify.ui.elements.display.MusicCarousel
 import com.yatharth.musitify.ui.elements.display.PlaylistCarousel
 import com.yatharth.musitify.ui.elements.handCursor
@@ -107,6 +109,7 @@ import com.yatharth.musitify.ui.theme.text
 import com.yatharth.musitify.util.Formatter
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
 /** Window width from which the vinyl moves into a permanent right-side panel. */
@@ -140,6 +143,9 @@ fun HomeScreen(
     val songSortMode by homeScreenViewModel.songSortMode.collectAsState()
     val sleepTimerState by playbackControllerViewModel.sleepTimerState.collectAsState()
     val message by homeScreenViewModel.message.collectAsState()
+    val syncStatus by homeScreenViewModel.syncStatus.collectAsState()
+    val syncJob by homeScreenViewModel.syncJob.collectAsState()
+    val uiScope = rememberCoroutineScope()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
@@ -342,6 +348,13 @@ fun HomeScreen(
                                                 )
                                             }
                                         }
+                                        // Visible while syncing or while the sync download job runs;
+                                        // the downloads list is the first item of this column.
+                                        SyncIndicator(
+                                            status = syncStatus,
+                                            syncJob = syncJob,
+                                            onClick = { uiScope.launch { listState.animateScrollToItem(0) } }
+                                        )
                                         CustomCircularButton(
                                             onClick = { showAddDialog = true },
                                             onLongClick = { showPlaylistDialog = true }
@@ -941,18 +954,25 @@ private fun DownloadJobRow(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isSync = job.type == DownloadType.SYNC
+    val counted = job.type == DownloadType.PLAYLIST || isSync
+    val failedSuffix = if (counted && job.failed > 0) " · ${job.failed} failed" else ""
     val statusText = when (job.status) {
-        DownloadStatus.QUEUED -> "Waiting in queue"
+        DownloadStatus.QUEUED ->
+            if (isSync && job.total > 0) "Waiting in queue · ${job.total} songs" else "Waiting in queue"
         DownloadStatus.RUNNING ->
-            if (job.type == DownloadType.PLAYLIST && job.total > 0)
-                "Downloading ${job.completed} of ${job.total}"
+            if (counted && job.total > 0)
+                "Downloading ${job.completed} of ${job.total}$failedSuffix"
             else "Downloading…"
         DownloadStatus.COMPLETED ->
-            if (job.type == DownloadType.PLAYLIST && job.total > 1) "Done · ${job.total} songs"
+            if (counted && (job.total > 1 || isSync)) "Done · ${job.total} songs$failedSuffix"
             else "Done"
-        DownloadStatus.FAILED -> job.error?.let { "Failed · $it" } ?: "Failed"
-        DownloadStatus.CANCELLED -> "Cancelled"
+        DownloadStatus.FAILED -> (job.error?.let { "Failed · $it" } ?: "Failed")
+        DownloadStatus.CANCELLED -> if (counted && job.total > 0) "Cancelled · ${job.completed} of ${job.total}" else "Cancelled"
     }
+    // SYNC jobs can be retried after a partial failure: only the still-missing songs download.
+    val canRetry = job.status == DownloadStatus.FAILED || job.status == DownloadStatus.CANCELLED ||
+        (isSync && job.status == DownloadStatus.COMPLETED && job.failed > 0)
 
     val statusColor = if (job.status == DownloadStatus.FAILED) text else text.copy(alpha = 0.6f)
 
@@ -965,7 +985,11 @@ private fun DownloadJobRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = (if (job.type == DownloadType.PLAYLIST) "Playlist · " else "Song · ") + displayUrl(job.url),
+                text = when (job.type) {
+                    DownloadType.SYNC -> job.title ?: "Library sync"
+                    DownloadType.PLAYLIST -> "Playlist · " + displayUrl(job.url)
+                    DownloadType.SONG -> "Song · " + displayUrl(job.url)
+                },
                 color = text,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
@@ -1015,7 +1039,7 @@ private fun DownloadJobRow(
                     tint = cardBorder
                 )
             }
-            job.status == DownloadStatus.FAILED || job.status == DownloadStatus.CANCELLED ->
+            canRetry ->
                 IconButton(onClick = onRetry, modifier = Modifier.handCursor()) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
