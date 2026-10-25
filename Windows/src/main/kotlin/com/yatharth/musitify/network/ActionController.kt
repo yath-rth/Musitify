@@ -45,7 +45,7 @@ class ActionController(
 
     private val tag = "ActionController"
 
-    override suspend fun pushActions(): Int {
+    override suspend fun pushActions(onProgress: (done: Int, total: Int) -> Unit): Int {
         val deviceId = SyncConfig.deviceId(settingsRepository)
         val unsyncedActions = actionRepository.getUnsyncedActions()
 
@@ -77,7 +77,7 @@ class ActionController(
         return unsyncedActions.size
     }
 
-    override suspend fun pullActions(): Int {
+    override suspend fun pullActions(onApplyProgress: (done: Int, total: Int) -> Unit): Int {
         val lastFetchedId = actionRepository.getLastCursor()
         val url = SyncConfig.endpoint(settingsRepository, ACTIONS_PATH).newBuilder()
             .addQueryParameter("lastFetchedActionId", lastFetchedId.toString())
@@ -127,7 +127,7 @@ class ActionController(
         // Stored as synced so later pulls (or a lost cursor) never apply them twice.
         actionRepository.insertRemoteActions(newActions.filter { it.actionUuid.isNotBlank() })
         if (newActions.isNotEmpty()) {
-            remoteChangesManager.apply(newActions)
+            remoteChangesManager.apply(newActions, onApplyProgress)
         }
         remoteChangesManager.generateMissingCovers()
 
