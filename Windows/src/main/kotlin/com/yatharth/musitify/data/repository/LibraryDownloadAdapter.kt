@@ -66,7 +66,9 @@ class LibraryDownloadAdapter(
         reconciler.replayPlaylistsFor(stored, item.songUuid)
     }
 
+    /** Never deletes files that were already in the folder ([DownloadedSong.reused]). */
     private fun deleteFiles(song: DownloadedSong) {
+        if (song.reused) return
         val art = song.artPath ?: (song.audioPath.substringBeforeLast('.', song.audioPath) + ".webp")
         listOf(song.audioPath, art).filter { it.isNotBlank() }.forEach { File(it).takeIf(File::isFile)?.delete() }
     }
