@@ -22,6 +22,13 @@ interface SyncGateway {
      * [onApplyProgress] gets (applied, total) while the new actions are applied.
      */
     suspend fun pullActions(onApplyProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Int
+
+    /**
+     * Downloads the server's library snapshot and merges it into the local action log as
+     * already-synced actions (never pushed); applies the new ones. Returns how many were new.
+     * [onProgress] gets (applied, total). Default: nothing to merge.
+     */
+    suspend fun mergeSnapshot(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Int = 0
 }
 
 /** Default until sync is wired: does nothing. */

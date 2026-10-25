@@ -38,13 +38,16 @@ import com.yatharth.musitify.ui.theme.text
 fun syncStatusLabel(status: SyncStatus): String? = when (status) {
     SyncStatus.Idle -> null
     is SyncStatus.Pushing -> if (status.total > 0) "PUSHING ${status.done}/${status.total}" else "PUSHING…"
+    is SyncStatus.Merging -> if (status.total > 0) "MERGING LIBRARY ${status.done}/${status.total}" else "MERGING LIBRARY…"
     SyncStatus.Pulling -> "PULLING…"
     is SyncStatus.Applying -> "APPLYING ${status.done}/${status.total}"
     is SyncStatus.Done -> buildString {
         append("DONE")
         if (status.pushedFirst) append(" · PUSHED ${status.pushed}")
+        if (status.merged > 0) append(" · MERGED ${status.merged}")
         append(" · PULLED ${status.pulled}")
         if (status.queuedDownloads > 0) append(" · DOWNLOADING ${status.queuedDownloads}")
+        status.snapshotError?.let { append(" · ${it.uppercase()}") }
     }
     is SyncStatus.Failed -> "FAILED: ${status.message}"
 }
@@ -82,6 +85,7 @@ fun SyncProgressSection(status: SyncStatus, syncJob: DownloadJob?, modifier: Mod
         }
         when (status) {
             is SyncStatus.Pushing -> PhaseBar("PUSH", status.done, status.total)
+            is SyncStatus.Merging -> PhaseBar("MERGE", status.done, status.total)
             is SyncStatus.Applying -> PhaseBar("APPLY", status.done, status.total)
             SyncStatus.Pulling -> PhaseBar("PULL", 0, 0)
             else -> Unit
@@ -124,6 +128,7 @@ fun SyncIndicator(status: SyncStatus, syncJob: DownloadJob?, onClick: () -> Unit
     val label = when {
         status is SyncStatus.Pushing && status.total > 0 -> "↑ ${status.done}/${status.total}"
         status is SyncStatus.Applying -> "${status.done}/${status.total}"
+        status is SyncStatus.Merging && status.total > 0 -> "${status.done}/${status.total}"
         status.isRunning -> "SYNC"
         syncJob != null -> "${syncJob.completed}/${syncJob.total}"
         else -> "SYNC"

@@ -3,6 +3,7 @@ package com.yatharth.musitify.service
 import com.yatharth.musitify.data.dao.PlaylistDao
 import com.yatharth.musitify.data.dao.SongDao
 import com.yatharth.musitify.data.dao.SongToPlaylistDao
+import com.yatharth.musitify.data.dao.SyncActionDao
 import com.yatharth.musitify.data.entity.ActionType
 import com.yatharth.musitify.data.entity.Playlist
 import com.yatharth.musitify.data.entity.Song
@@ -44,6 +45,8 @@ class RemoteChangesManager(
     private val songDao: SongDao,
     private val playlistDao: PlaylistDao,
     private val songToPlaylistDao: SongToPlaylistDao,
+    /** When set, creates / adds older than a logged delete / remove are skipped (latest wins). */
+    private val syncActionDao: SyncActionDao? = null,
 ) {
 
     private val tag = "RemoteChanges"
@@ -58,9 +61,10 @@ class RemoteChangesManager(
     ): Int {
         var applied = 0
         val touchedPlaylists = mutableSetOf<Int>()
+        val tombstones = loadTombstones()
         actions.forEachIndexed { index, action ->
             try {
-                applyOne(action, touchedPlaylists)
+                applyOne(action, touchedPlaylists, tombstones)
                 applied++
             } catch (e: CancellationException) {
                 throw e
@@ -93,7 +97,51 @@ class RemoteChangesManager(
         }
     }
 
-    private suspend fun applyOne(action: SyncAction, touchedPlaylists: MutableSet<Int>) {
+    /**
+     * Logged PLAYLIST_DELETED (by playlist uuid) and SONG_REMOVED_FROM_PLAYLIST (by
+     * playlist uuid + song uuid) with their latest `createdAt`. Loaded once per [apply]: the
+     * actions being applied are already in the log.
+     */
+    private class Tombstones(
+        val deletedPlaylists: Map<String, Long> = emptyMap(),
+        val removedEntries: Map<Pair<String, String>, Long> = emptyMap(),
+        /** url → every song uuid SONG_LIKED used for it (devices / the server may differ). */
+        val uuidsByUrl: Map<String, Set<String>> = emptyMap(),
+    ) {
+        fun playlistDeletedAfter(playlistUuid: String?, at: Long): Boolean =
+            playlistUuid != null && (deletedPlaylists[playlistUuid] ?: Long.MIN_VALUE) > at
+
+        fun entryRemovedAfter(playlistUuids: Collection<String>, songUuids: Collection<String>, at: Long): Boolean =
+            playlistUuids.any { p -> songUuids.any { s -> (removedEntries[p to s] ?: Long.MIN_VALUE) > at } }
+    }
+
+    private suspend fun loadTombstones(): Tombstones {
+        val dao = syncActionDao ?: return Tombstones()
+        val deleted = HashMap<String, Long>()
+        val removed = HashMap<Pair<String, String>, Long>()
+        val byUrl = HashMap<String, MutableSet<String>>()
+        val types = listOf(
+            ActionType.PLAYLIST_DELETED.name, ActionType.SONG_REMOVED_FROM_PLAYLIST.name, ActionType.SONG_LIKED.name,
+        )
+        for (a in dao.getByTypesOrdered(types)) {
+            if (a.type == ActionType.SONG_LIKED) {
+                val s = a.songUuid.cleanUuid() ?: continue
+                val url = parsePayload(a.payload).str("url")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                byUrl.getOrPut(url) { mutableSetOf() } += s
+                continue
+            }
+            val p = a.playlistUuid.cleanUuid() ?: continue
+            if (a.type == ActionType.PLAYLIST_DELETED) {
+                deleted[p] = maxOf(deleted[p] ?: Long.MIN_VALUE, a.createdAt)
+            } else {
+                val s = a.songUuid.cleanUuid() ?: continue
+                removed[p to s] = maxOf(removed[p to s] ?: Long.MIN_VALUE, a.createdAt)
+            }
+        }
+        return Tombstones(deleted, removed, byUrl)
+    }
+
+    private suspend fun applyOne(action: SyncAction, touchedPlaylists: MutableSet<Int>, tombstones: Tombstones) {
         val payload = parsePayload(action.payload)
         val songUuid = action.songUuid.cleanUuid()
         val playlistUuid = action.playlistUuid.cleanUuid()
@@ -121,6 +169,8 @@ class RemoteChangesManager(
 
             ActionType.PLAYLIST_CREATED -> {
                 val name = payload.str("name") ?: throw IOException("Name not provided for playlist")
+                // A newer delete is already logged (e.g. a snapshot row for a deleted playlist).
+                if (tombstones.playlistDeletedAfter(playlistUuid, action.createdAt)) return
                 if (resolvePlaylist(playlistUuid, name) != null) return
                 playlistRepository.createPlaylist(
                     name = name,
@@ -154,6 +204,9 @@ class RemoteChangesManager(
                 val playlist = resolvePlaylist(playlistUuid, null)
                     ?: throw IOException("Playlist doesnt exist $playlistUuid")
                 if (songToPlaylistDao.find(song.id, playlist.id) != null) return
+                val playlistUuids = setOfNotNull(playlistUuid, playlist.uuid?.toString())
+                val songUuids = setOfNotNull(songUuid, song.uuid?.toString()) + tombstones.uuidsByUrl[song.url].orEmpty()
+                if (tombstones.entryRemovedAfter(playlistUuids, songUuids, action.createdAt)) return
                 touchedPlaylists += playlist.id
 
                 val existing = songToPlaylistDao.getSongsInPlaylist(playlist.id)

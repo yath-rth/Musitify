@@ -12,7 +12,7 @@ import org.koin.dsl.module
  */
 val syncModule = module {
     single { OkHttpClient() }
-    single { RemoteChangesManager(get(), get(), get(), get(), get()) }
+    single { RemoteChangesManager(get(), get(), get(), get(), get(), get()) }
     single { ActionController(get(), get(), get(), get()) }
     single<SyncGateway> { get<ActionController>() }
 }
