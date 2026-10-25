@@ -58,7 +58,7 @@ class SyncFlowTest {
             gate?.await()
             if (url in failing) throw IOException("yt-dlp failed")
             outputDir.mkdirs()
-            val name = url.substringAfterLast('/')
+            val name = url.substringAfterLast("/").replace(Regex("[^A-Za-z0-9_-]"), "_")
             val audio = File(outputDir, "$name.mp3").apply { writeText("x") }
             return DownloadedSong(url, "Title $name", "Title $name", "Artist", 1000, audio.absolutePath, null)
         }
