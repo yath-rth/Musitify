@@ -175,6 +175,9 @@ class ActionRepository(
 
     suspend fun getUnsyncedActions(): List<SyncAction> = syncActionDao.getUnsynced()
 
+    /** Unsynced actions in the order they happened (`createdAt`, then insertion order): push order. */
+    suspend fun getUnsyncedActionsInOrder(): List<SyncAction> = syncActionDao.getUnsyncedByCreatedAt()
+
     /** Desktop: actually marks the actions synced (Android has this call commented out). */
     suspend fun markSynced(actionUuids: List<String>) {
         if (actionUuids.isNotEmpty()) syncActionDao.markSynced(actionUuids)
