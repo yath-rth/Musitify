@@ -68,7 +68,10 @@ class SyncFlowTest {
     fun setUp(): Unit = runBlocking {
         dir = Files.createTempDirectory("musitify-syncflow-test").toFile()
         db = MusitifyDatabase.build(dir.resolve("t.db"))
-        server = MockWebServer().apply { start() }
+        server = MockWebServer().apply {
+            dispatcher = routes
+            start()
+        }
         val paths = EnginePaths(dir.resolve("songs"), dir.resolve("engine"), dir.resolve("covers"))
         val settings = SettingsRepository(db.settingsDao())
         val actions = ActionRepository(db.syncActionDao(), settings)
@@ -76,7 +79,7 @@ class SyncFlowTest {
         val playlists = PlaylistRepository(db.songDao(), db.playlistDao(), db.songToPlaylistDao(), songs, actions, paths)
         reconciler = SyncLibraryReconciler(db.syncActionDao(), db.songDao(), db.playlistDao(), db.songToPlaylistDao(), playlists)
         queue = DownloadQueue(downloader, LibraryDownloadAdapter(songs, playlists, reconciler), { paths.songsDir })
-        val remote = RemoteChangesManager(songs, playlists, db.songDao(), db.playlistDao(), db.songToPlaylistDao())
+        val remote = RemoteChangesManager(songs, playlists, db.songDao(), db.playlistDao(), db.songToPlaylistDao(), db.syncActionDao())
         val controller = ActionController(settings, actions, remote, OkHttpClient())
         manager = SyncManager(controller, reconciler, queue)
         settings.insertSetting("server_url", server.url("/").toString())
@@ -92,6 +95,25 @@ class SyncFlowTest {
     }
 
     private fun ok(body: String) = MockResponse.Builder().code(200).body(body).build()
+
+    /** Responses by path: `/actions` from [actionResponses] (FIFO), `/sync` from [snapshotResponses] (default: empty library). */
+    private val actionResponses = java.util.concurrent.ConcurrentLinkedQueue<MockResponse>()
+    private val snapshotResponses = java.util.concurrent.ConcurrentLinkedQueue<MockResponse>()
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+    private val routes = object : mockwebserver3.Dispatcher() {
+        override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+            requests += "${request.method} ${request.url.encodedPath}"
+            return when (request.url.encodedPath) {
+                "/sync" -> snapshotResponses.poll() ?: ok("{}")
+                "/actions" -> actionResponses.poll() ?: MockResponse.Builder().code(500).body("unexpected").build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+    }
+
+    private fun enqueueActions(response: MockResponse) {
+        actionResponses += response
+    }
 
     private fun action(id: Int, type: ActionType, song: String? = null, playlist: String? = null, payload: String? = null, at: Long = 1000L + id): String {
         val p = payload?.let { "\"" + it.replace("\"", "\\\"") + "\"" } ?: "null"
@@ -123,7 +145,7 @@ class SyncFlowTest {
         val songUuid = UUID.randomUUID().toString()
         downloader.gate = CompletableDeferred()
 
-        server.enqueue(actions(
+        enqueueActions(actions(
             action(1, ActionType.PLAYLIST_CREATED, playlist = playlistUuid, payload = """{"name":"Gym","created_at":1}"""),
             action(2, ActionType.SONG_ADDED_TO_PLAYLIST, song = db.songDao().getSongById(existing)!!.uuid.toString(),
                 playlist = playlistUuid, payload = """{"position":0}"""),
@@ -158,7 +180,7 @@ class SyncFlowTest {
     @Test
     fun likeThenUnlikeDownloadsNothing() = runBlocking {
         val s = UUID.randomUUID().toString()
-        server.enqueue(actions(
+        enqueueActions(actions(
             action(1, ActionType.SONG_LIKED, song = s, payload = liked("https://y/gone")),
             action(2, ActionType.SONG_UNLIKED, song = s),
         ))
@@ -171,7 +193,7 @@ class SyncFlowTest {
     @Test
     fun failedDownloadIsQueuedAgainOnNextSync() = runBlocking {
         downloader.failing += "https://y/flaky"
-        server.enqueue(actions(
+        enqueueActions(actions(
             action(1, ActionType.SONG_LIKED, song = UUID.randomUUID().toString(), payload = liked("https://y/flaky")),
             action(2, ActionType.SONG_LIKED, song = UUID.randomUUID().toString(), payload = liked("https://y/fine")),
         ))
@@ -183,20 +205,20 @@ class SyncFlowTest {
 
         // Next sync (nothing new on the server; empty outbox → no push request) re-queues it.
         downloader.failing.clear()
-        server.enqueue(actions())
+        enqueueActions(actions())
         val job = manager.sync()!!
         job.join()
         val done = assertIs<SyncStatus.Done>(manager.status.value)
         assertEquals(0, done.pushed)
         assertEquals(1, done.queuedDownloads)
-        assertEquals(2, server.requestCount, "only GETs were sent")
+        assertEquals(listOf("GET /sync", "GET /actions", "GET /sync", "GET /actions"), requests.toList(), "only GETs were sent")
         withTimeout(10_000) { while (db.songDao().getSongByUrl("https://y/flaky") == null) kotlinx.coroutines.delay(20) }
         assertTrue(reconciler.missingLikedSongs().isEmpty())
     }
 
     @Test
     fun failedPullReportsFailure() = runBlocking {
-        server.enqueue(MockResponse.Builder().code(503).body("down").build())
+        enqueueActions(MockResponse.Builder().code(503).body("down").build())
         val failed = assertIs<SyncStatus.Failed>(runFetch())
         assertTrue(failed.message.startsWith("Fetch failed: 503"))
         assertTrue(!manager.status.value.isRunning)
