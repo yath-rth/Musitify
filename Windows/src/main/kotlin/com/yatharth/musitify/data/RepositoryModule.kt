@@ -9,6 +9,7 @@ import com.yatharth.musitify.data.repository.SettingsRepository
 import com.yatharth.musitify.data.repository.SongRepository
 import com.yatharth.musitify.data.repository.StatsRepository
 import com.yatharth.musitify.data.repository.SyncGateway
+import com.yatharth.musitify.data.repository.SyncLibraryReconciler
 import com.yatharth.musitify.data.viewmodel.AddSongsViewModel
 import com.yatharth.musitify.data.viewmodel.HomeScreenViewModel
 import com.yatharth.musitify.data.viewmodel.PlaybackControllerViewModel
@@ -38,6 +39,7 @@ val repositoryModule = module {
         MediaControllerRepository(get(), get(), get(), get(), playerProvider = { get<AudioPlayer>() })
     }
     single { IdManager(get()) }
+    single { SyncLibraryReconciler(get(), get(), get(), get(), get()) }
     single<DownloadLibrary> { LibraryDownloadAdapter(get(), get()) }
     // Replaced by the network port (ActionController) — a later module definition overrides this.
     single<SyncGateway> { NoOpSyncGateway }
