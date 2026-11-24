@@ -172,8 +172,12 @@ class PlaylistRepository @Inject constructor(
         return cachePlaylistCover(context, playlistId, artPaths)
     }
 
+    /**
+     * Adds relations from a sync snapshot. A song already in the playlist keeps its entry, and
+     * if the snapshot lists the same song twice, the earliest position wins.
+     */
     suspend fun addSongPlaylistRelations(relations: List<SongToPlaylist>) {
-        songToPlaylistDao.addSongsToPlaylist(relations)
+        songToPlaylistDao.addSongsToPlaylistIfAbsent(relations.sortedBy { it.position })
     }
 
     suspend fun addSongsToPlaylist(playlist: Playlist, songs: Map<Int, Song>) {
