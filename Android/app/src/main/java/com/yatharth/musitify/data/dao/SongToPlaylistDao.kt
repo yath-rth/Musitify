@@ -29,6 +29,13 @@ WHERE playListId = :playlistId
     )
     suspend fun getLastPosition(playlistId: Int): Int
 
+    @Query("SELECT songId FROM SongToPlaylist WHERE playListId = :playlistId")
+    suspend fun getSongIdsInPlaylist(playlistId: Int): List<Int>
+
+    /** Adds relations, skipping any song already in its playlist (keeps its position and addedOn). */
+    @Insert(onConflict = IGNORE)
+    suspend fun addSongsToPlaylistIfAbsent(songToPlaylist: List<SongToPlaylist>)
+
     @Delete
     suspend fun removeSong(songPlaylist: SongToPlaylist)
 
