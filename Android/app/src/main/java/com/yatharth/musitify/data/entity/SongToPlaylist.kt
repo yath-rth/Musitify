@@ -7,6 +7,8 @@ import androidx.room.PrimaryKey
 import java.util.UUID
 
 @Entity(
+    // A song appears in a playlist at most once (see MIGRATION_9_10).
+    indices = [Index(value = ["songId", "playListId"], unique = true)],
     foreignKeys = [
         ForeignKey(
             entity = Song::class,
