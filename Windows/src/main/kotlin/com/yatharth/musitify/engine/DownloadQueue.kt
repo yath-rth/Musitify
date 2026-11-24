@@ -46,7 +46,10 @@ data class DownloadJob(
     val failed: Int = 0,
     /** Single-song jobs: yt-dlp download progress 0..1, null = indeterminate. */
     val progress: Float? = null,
-    /** Playlist jobs: playlist title once known. Sync jobs: [DownloadQueue.SYNC_TITLE]. */
+    /**
+     * Song or playlist name once known, so the UI never has to show the URL.
+     * Sync jobs: [DownloadQueue.SYNC_TITLE].
+     */
     val title: String? = null,
 ) {
     val isActive get() = status == DownloadStatus.QUEUED || status == DownloadStatus.RUNNING
@@ -214,6 +217,14 @@ class DownloadQueue(
         queue.trySend(job.id)
     }
 
+    /** Removes one finished job, e.g. after the UI has announced it. */
+    fun dismiss(id: Long) {
+        _jobs.update { list -> list.filter { it.id != id || it.isActive } }
+        synchronized(syncLock) {
+            if (_jobs.value.none { it.id == id }) syncWork.remove(id)
+        }
+    }
+
     fun clearFinished() {
         _jobs.update { list -> list.filter { it.isActive } }
         synchronized(syncLock) {
@@ -303,6 +314,7 @@ class DownloadQueue(
             update(id) { if (it.status == DownloadStatus.RUNNING) it.copy(progress = p) else it }
         }
         library.persistSong(song)
+        update(id) { it.copy(title = song.normalizedName) }
     }
 
     private suspend fun downloadPlaylist(id: Long, url: String) {

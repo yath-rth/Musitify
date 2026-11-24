@@ -10,6 +10,7 @@ import com.yatharth.musitify.data.repository.SongRepository
 import com.yatharth.musitify.data.repository.StatsRepository
 import com.yatharth.musitify.data.repository.SyncGateway
 import com.yatharth.musitify.data.repository.SyncLibraryReconciler
+import com.yatharth.musitify.data.repository.YouTubeSearchRepository
 import com.yatharth.musitify.data.viewmodel.AddSongsViewModel
 import com.yatharth.musitify.data.viewmodel.HomeScreenViewModel
 import com.yatharth.musitify.data.viewmodel.PlaybackControllerViewModel
@@ -18,6 +19,7 @@ import com.yatharth.musitify.data.viewmodel.StatsViewModel
 import com.yatharth.musitify.engine.AudioPlayer
 import com.yatharth.musitify.engine.DownloadLibrary
 import com.yatharth.musitify.engine.EnginePaths
+import com.yatharth.musitify.engine.PreviewPlayer
 import com.yatharth.musitify.engine.engineModule
 import com.yatharth.musitify.network.SyncManager
 import com.yatharth.musitify.network.syncModule
@@ -43,6 +45,12 @@ val repositoryModule = module {
     single { SyncLibraryReconciler(get(), get(), get(), get(), get()) }
     // App-wide sync runner (own scope). Uses whichever SyncGateway wins (syncModule overrides the no-op).
     single { SyncManager(get(), get(), get()) }
+    single { YouTubeSearchRepository() }
+    single {
+        // A preview pauses the library, the way audio focus does on Android.
+        val media = get<MediaControllerRepository>()
+        PreviewPlayer(onStart = { media.controller.value?.pause() })
+    }
     single<DownloadLibrary> { LibraryDownloadAdapter(get(), get(), get()) }
     // Replaced by the network port (ActionController) — a later module definition overrides this.
     single<SyncGateway> { NoOpSyncGateway }
