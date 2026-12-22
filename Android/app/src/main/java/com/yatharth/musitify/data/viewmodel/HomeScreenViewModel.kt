@@ -9,8 +9,7 @@ import com.yatharth.musitify.data.repository.SongRepository
 import com.yatharth.musitify.data.repository.YouTubeResult
 import com.yatharth.musitify.data.repository.YouTubeSearchRepository
 import com.yatharth.musitify.music.PreviewPlayer
-import com.yatharth.musitify.network.ActionController
-import com.yatharth.musitify.network.SyncController
+import com.yatharth.musitify.network.LibrarySync
 import com.yatharth.musitify.ui.elements.SortMode
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -36,8 +35,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class HomeScreenViewModel @Inject constructor(
     private val songRepository: SongRepository,
     private val playlistRepository: PlaylistRepository,
-    private val syncController: SyncController,
-    private val actionController: ActionController,
+    private val librarySync: LibrarySync,
     private val youTubeSearchRepository: YouTubeSearchRepository,
     private val previewPlayer: PreviewPlayer
 ) : ViewModel() {
@@ -268,20 +266,10 @@ class HomeScreenViewModel @Inject constructor(
         }
     }
 
-    fun syncLibrary() {
-        viewModelScope.launch {
-            syncController.sendData()
-            actionController.pushActions()
-            actionController.pullActions()
-        }
-    }
+    val syncStatus = librarySync.status
 
-    fun fetchLibrary() {
-        viewModelScope.launch {
-//            syncController.receiveData()
-            actionController.pullActions()
-        }
-    }
+    /** Push local changes, then pull other devices'. Runs in the app scope, not this screen's. */
+    fun syncLibrary() = librarySync.sync()
 
     fun reorderSongsInPlaylist(fromIndex: Int, toIndex: Int) {
         val playlistId = _playlistId.value ?: return

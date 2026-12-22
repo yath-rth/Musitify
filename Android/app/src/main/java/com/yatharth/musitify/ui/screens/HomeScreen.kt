@@ -260,10 +260,7 @@ fun HomeScreen(
                 AppHeader(
                     tab = tab,
                     onTabSelected = { tab = it },
-                    onSync = {
-                        homeScreenViewModel.syncLibrary()
-                        homeScreenViewModel.fetchLibrary()
-                    },
+                    onSync = { homeScreenViewModel.syncLibrary() },
                     onAddSongs = { showAddDialog = true }
                 )
                 // Pinned in the top bar so search is reachable without scrolling.

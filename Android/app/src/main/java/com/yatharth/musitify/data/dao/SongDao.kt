@@ -1,5 +1,6 @@
 package com.yatharth.musitify.data.dao
 
+import java.util.UUID
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -78,4 +79,7 @@ interface SongDao {
 
     @Query("SELECT COUNT(*) FROM Song")
     fun getTotalNumOfSongs(): Flow<Long>
+
+    @Query("UPDATE Song SET uuid = :uuid WHERE id = :id")
+    suspend fun updateUuid(id: Int, uuid: UUID)
 }

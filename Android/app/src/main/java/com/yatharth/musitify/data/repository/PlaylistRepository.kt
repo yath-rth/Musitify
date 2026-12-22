@@ -180,7 +180,7 @@ class PlaylistRepository @Inject constructor(
         songToPlaylistDao.addSongsToPlaylistIfAbsent(relations.sortedBy { it.position })
     }
 
-    suspend fun addSongsToPlaylist(playlist: Playlist, songs: Map<Int, Song>) {
+    suspend fun addSongsToPlaylist(playlist: Playlist, songs: Map<Int, Song>, record: Boolean = true) {
         // Validate that playlist exists
         val existingPlaylist = playlistDao.getPlaylistByName(playlist.name) ?: run {
             throw IllegalStateException("Playlist with name '$playlist.name' not found in database")
@@ -209,7 +209,7 @@ class PlaylistRepository @Inject constructor(
 
         songToPlaylistDao.addSongsToPlaylistIfAbsent(
             newSongIds.mapIndexed { i, songId ->
-                actionRepository.recordSongAddedToPlaylist(
+                if (record) actionRepository.recordSongAddedToPlaylist(
                     song = songs[songId],
                     playlistUuid = target.uuid.toString(),
                     position = position + i,
@@ -291,7 +291,7 @@ class PlaylistRepository @Inject constructor(
                     ?: 0
             } else null
 
-            addSongsToPlaylist(playlist, mapOf(song.id to song))
+            addSongsToPlaylist(playlist, mapOf(song.id to song), record = false)
         }
 
     suspend fun removeSong(songId: Int, playlistId: Int) {

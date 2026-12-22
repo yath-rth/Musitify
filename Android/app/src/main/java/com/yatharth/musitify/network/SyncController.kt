@@ -1,176 +1,205 @@
 package com.yatharth.musitify.network
 
 import android.util.Log
+import com.yatharth.musitify.data.dao.PlaylistDao
+import com.yatharth.musitify.data.dao.SongDao
+import com.yatharth.musitify.data.dao.SongToPlaylistDao
 import com.yatharth.musitify.data.entity.SongToPlaylist
+import com.yatharth.musitify.data.repository.ActionRepository
 import com.yatharth.musitify.data.repository.PlaylistRepository
-import com.yatharth.musitify.data.repository.SettingsRepository
 import com.yatharth.musitify.data.repository.SongRepository
 import com.yatharth.musitify.network.model.FetchLibraryPayload
-import com.yatharth.musitify.network.model.MPlaylist_Song
-import com.yatharth.musitify.network.model.NPlaylist
-import com.yatharth.musitify.network.model.NSong
-import com.yatharth.musitify.network.model.PushLibraryPayload
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.serialization.json.Json
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.util.UUID
 
+/**
+ * Works with the server's whole-library snapshot (GET /sync).
+ *
+ * Songs are shared across accounts on the server and keyed by url: liking a url the server
+ * already knows links the account to the existing song id, not to the id this device made.
+ * Playlists with a duplicate name are likewise ignored in favour of the existing one. Later
+ * actions must use the server's ids, so [adoptServerIds] rewrites local ids to match.
+ *
+ * POST /sync/bootstrap is deliberately not used: it fails as a whole when any song url is
+ * already on the server, which is normal once several accounts exist. A local library is
+ * merged in with ordinary actions instead ([recordLocalLibraryMissingFrom]).
+ */
 @Singleton
 class SyncController @Inject constructor(
-    val songRepository: SongRepository,
-    val playlistRepository: PlaylistRepository,
-    val settingsRepository: SettingsRepository,
+    private val songRepository: SongRepository,
+    private val playlistRepository: PlaylistRepository,
+    private val actionRepository: ActionRepository,
+    private val songDao: SongDao,
+    private val playlistDao: PlaylistDao,
+    private val songToPlaylistDao: SongToPlaylistDao,
     private val client: OkHttpClient,
     private val serverConfig: ServerConfig
 ) {
     private val TAG = "SyncController"
-    val JSON: MediaType? = JSON_MEDIA_TYPE
 
-    suspend fun sendData() {
-        Log.d(TAG, "Syncing data...")
-        val device_id: String = settingsRepository.getSettingByName("device_id")?.value ?: run {
-            val id = UUID.randomUUID().toString()
-            settingsRepository.insertSetting("device_id", id)
-            id
-        }
-
-        val songs = songRepository.allSongs
-        val songList = songs.first().map {
-            NSong(
-                id = it.uuid.toString(),
-                title = it.name,
-                artist = it.artist,
-                url = it.url,
-                downloaded_at = it.downloadedAt
-            )
-        }
-
-        val playlists = playlistRepository.allPlaylists.first().map {
-            NPlaylist(
-                id = it.playlist.uuid.toString(),
-                name = it.playlist.name,
-                created_on = it.playlist.createdAt
-            )
-        }
-
-        val user_playlists = playlistRepository.getAllSongRelations().map {
-            MPlaylist_Song(
-                song_id = it.song_uuid.toString(),
-                playlist_id = it.playlist_uuid.toString(),
-                position = it.position,
-                added_on = it.addedOn
-            )
-        }
-
-        val syncPayload = PushLibraryPayload(
-            device_id = device_id,
-            songs = songList,
-            playlists = playlists,
-            playlist_songs = user_playlists,
-        )
-
-
-        val request = Request.Builder()
-            .url(serverConfig.endpoint("sync/bootstrap"))
-            .post(NetworkJson.encodeToString(syncPayload).toRequestBody(JSON))
-            .build()
-
-        try {
-            withContext(Dispatchers.IO) {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Sync failed: ${response.code} ${response.body}")
-                    }
-
-                    val responseBody = response.body.string()
-                    println("Server response: $responseBody")
-                }
+    suspend fun fetchSnapshot(): FetchLibraryPayload {
+        val request = Request.Builder().url(serverConfig.endpoint("sync")).get().build()
+        return withContext(Dispatchers.IO) {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw response.toApiException("Library fetch")
+                NetworkJson.decodeFromString<FetchLibraryPayload>(response.body.string())
             }
-        } catch (e: Exception) {
-            Log.e(TAG, e.message.toString())
         }
     }
 
-    suspend fun receiveData() {
-        val request = Request
-            .Builder()
-            .url(serverConfig.endpoint("sync"))
-            .get()
-            .build()
+    /**
+     * Gives local songs (matched by url) and playlists (matched by name) the server's ids,
+     * including in their playlist relations and in actions still waiting to be pushed.
+     * Returns how many rows changed.
+     */
+    suspend fun adoptServerIds(snapshot: FetchLibraryPayload): Int = withContext(Dispatchers.IO) {
+        var changed = 0
 
-        try {
-            withContext(Dispatchers.IO) {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Fetch failed ${response.body}")
-                    }
+        val remoteSongByUrl = snapshot.likedSongs.associateBy { it.url }
+        val localSongs = songDao.getAllSongsSuspend()
+        val usedSongIds = localSongs.mapNotNull { it.uuid?.toString() }.toMutableSet()
+        for (local in localSongs) {
+            val remote = remoteSongByUrl[local.url] ?: continue
+            val serverId = remote.id.toUuidOrNull() ?: continue
+            if (local.uuid == serverId || remote.id in usedSongIds) continue
+            songDao.updateUuid(local.id, serverId)
+            songToPlaylistDao.updateSongUuid(local.id, serverId)
+            local.uuid?.let { actionRepository.remapSongUuid(it.toString(), remote.id) }
+            usedSongIds += remote.id
+            changed++
+        }
 
-                    val payload = NetworkJson.decodeFromString<FetchLibraryPayload>(response.body.string())
-                    Log.d(TAG, payload.toString())
+        val remotePlaylistByName = snapshot.playlists.associateBy { it.name }
+        val localPlaylists = playlistDao.getAllPlaylistsSuspend()
+        val usedPlaylistIds = localPlaylists.mapNotNull { it.uuid?.toString() }.toMutableSet()
+        for (local in localPlaylists) {
+            val remote = remotePlaylistByName[local.name] ?: continue
+            val serverId = remote.id.toUuidOrNull() ?: continue
+            if (local.uuid == serverId || remote.id in usedPlaylistIds) continue
+            playlistDao.updateUuid(local.id, serverId)
+            songToPlaylistDao.updatePlaylistUuid(local.id, serverId)
+            local.uuid?.let { actionRepository.remapPlaylistUuid(it.toString(), remote.id) }
+            usedPlaylistIds += remote.id
+            changed++
+        }
 
-                    val nSongs = payload.likedSongs
-                    val songs = songRepository.getSongsByUrl(nSongs.map { it.url })
+        if (changed > 0) Log.d(TAG, "Adopted $changed server id(s)")
+        changed
+    }
 
-                    val existingSongIds = songs.map { it.uuid.toString() }
-                    val newSongs = payload.likedSongs.filter { it.id !in existingSongIds }
+    /**
+     * Adds what the snapshot has and this device lacks: downloads missing songs, creates
+     * playlists and fills in playlist entries. Records no actions (it's the server's data).
+     * Call [adoptServerIds] first so existing rows are matched.
+     */
+    suspend fun importSnapshot(
+        snapshot: FetchLibraryPayload,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ) = withContext(Dispatchers.IO) {
+        val localUrls = songDao.getAllSongsSuspend().map { it.url }.toSet()
+        val missingSongs = snapshot.likedSongs.filter { it.url !in localUrls }
+        if (missingSongs.isNotEmpty()) {
+            Log.d(TAG, "Downloading ${missingSongs.size} song(s) from the server library")
+            songRepository.downloadSongsFromSync(
+                nSongs = missingSongs,
+                record = false,
+                onProgress = onProgress
+            )
+        }
 
-                    val newSongsDownloaded = songRepository.downloadSongsFromSync(
-                        nSongs = newSongs,
-                        onProgress = { c, t ->
-
-                        }
-                    )
-
-                    val oldPlaylists =
-                        playlistRepository.getAllPlaylistsFrom(payload.playlists.map { it.id }) // fetch by ID, not name
-                            .associateBy { it.uuid.toString() }
-                    val toCreatePlaylists =
-                        payload.playlists.filter { it.id !in oldPlaylists.keys } // now comparable — both are UUIDs
-                    val newPlaylists = toCreatePlaylists.map { it ->
-                        playlistRepository.createPlaylist(it.name, UUID.fromString(it.id))
-                    }.associateBy { it.uuid.toString() } + oldPlaylists
-
-                    val songMap = songs.associateBy { it.uuid.toString() } + newSongsDownloaded
-
-                    val song_to_playlist = payload.playlist_songs
-                        .mapNotNull { relation ->
-                            val song = songMap[relation.song_id] ?: return@mapNotNull null
-                            val playlist =
-                                newPlaylists[relation.playlist_id] ?: return@mapNotNull null
-
-                            val songId = song.id
-                            val playlistId = playlist.id
-                            if (songId <= 0 || playlistId <= 0) {
-                                Log.w(TAG, "Skipping relation with unresolved ids: $relation")
-                                return@mapNotNull null
-                            }
-
-                            SongToPlaylist(
-                                songId = songId,
-                                playListId = playlistId,
-                                position = relation.position,
-                                addedOn = relation.added_on,
-                                song_uuid = song.uuid,
-                                playlist_uuid = playlist.uuid
-                            )
-                        }
-                    playlistRepository.addSongPlaylistRelations(song_to_playlist)
-                    newPlaylists.values.forEach {
-                        playlistRepository.generatePlaylistArt(it.id)
-                    }
-                }
+        val localPlaylists = playlistDao.getAllPlaylistsSuspend()
+        val localPlaylistIds = localPlaylists.mapNotNull { it.uuid?.toString() }.toSet()
+        val localPlaylistNames = localPlaylists.map { it.name }.toSet()
+        snapshot.playlists
+            .filter { it.id !in localPlaylistIds && it.name !in localPlaylistNames }
+            .forEach { remote ->
+                val id = remote.id.toUuidOrNull() ?: return@forEach
+                playlistRepository.createPlaylist(
+                    name = remote.name,
+                    uuid = id,
+                    record = false,
+                    createdAt = remote.created_on
+                )
             }
-        } catch (e: Exception) {
-            Log.e(TAG, e.message.toString())
+
+        val songsById = songDao.getAllSongsSuspend().associateBy { it.uuid?.toString() }
+        val playlistsById = playlistDao.getAllPlaylistsSuspend().associateBy { it.uuid?.toString() }
+        val relations = snapshot.playlist_songs.mapNotNull { relation ->
+            val song = songsById[relation.song_id] ?: return@mapNotNull null
+            val playlist = playlistsById[relation.playlist_id] ?: return@mapNotNull null
+            SongToPlaylist(
+                songId = song.id,
+                playListId = playlist.id,
+                position = relation.position,
+                addedOn = relation.added_on,
+                song_uuid = song.uuid,
+                playlist_uuid = playlist.uuid
+            )
+        }
+        playlistRepository.addSongPlaylistRelations(relations)
+        relations.map { it.playListId }.toSet().forEach {
+            playlistRepository.generatePlaylistArt(it, refresh = true)
         }
     }
+
+    /**
+     * Queues actions for everything on this device that the account doesn't have yet, so the
+     * next push uploads it. Used once, when this device first joins an account.
+     * Returns how many actions were queued.
+     */
+    suspend fun recordLocalLibraryMissingFrom(snapshot: FetchLibraryPayload): Int =
+        withContext(Dispatchers.IO) {
+            // Songs from before sync existed may lack an id; the server needs one.
+            songDao.getAllSongsSuspend().filter { it.uuid == null }.forEach {
+                val id = UUID.randomUUID()
+                songDao.updateUuid(it.id, id)
+                songToPlaylistDao.updateSongUuid(it.id, id)
+            }
+            playlistDao.getAllPlaylistsSuspend().filter { it.uuid == null }.forEach {
+                val id = UUID.randomUUID()
+                playlistDao.updateUuid(it.id, id)
+                songToPlaylistDao.updatePlaylistUuid(it.id, id)
+            }
+
+            val remoteUrls = snapshot.likedSongs.map { it.url }.toSet()
+            val remoteNames = snapshot.playlists.map { it.name }.toSet()
+            val remoteRelations = snapshot.playlist_songs.map { it.song_id to it.playlist_id }.toSet()
+
+            val songs = songDao.getAllSongsSuspend()
+            val newSongs = songs.filter { it.url !in remoteUrls }
+            actionRepository.likedSongs(newSongs)
+
+            val playlists = playlistDao.getAllPlaylistsSuspend()
+            val newPlaylists = playlists.filter { it.name !in remoteNames }
+            newPlaylists.forEach {
+                actionRepository.recordPlaylistCreated(it.uuid.toString(), it.name, it.createdAt)
+            }
+
+            val songsByRowId = songs.associateBy { it.id }
+            val playlistsByRowId = playlists.associateBy { it.id }
+            var relationCount = 0
+            for (relation in songToPlaylistDao.getAll().sortedBy { it.position }) {
+                val song = songsByRowId[relation.songId] ?: continue
+                val playlist = playlistsByRowId[relation.playListId] ?: continue
+                if ((song.uuid.toString() to playlist.uuid.toString()) in remoteRelations) continue
+                actionRepository.recordSongAddedToPlaylist(
+                    song = song,
+                    playlistUuid = playlist.uuid.toString(),
+                    position = relation.position,
+                    added_on = relation.addedOn
+                )
+                relationCount++
+            }
+
+            val total = newSongs.size + newPlaylists.size + relationCount
+            Log.d(TAG, "Queued $total action(s) to merge this device's library into the account")
+            total
+        }
+
+    private fun String.toUuidOrNull(): UUID? = runCatching { UUID.fromString(this) }.getOrNull()
 }

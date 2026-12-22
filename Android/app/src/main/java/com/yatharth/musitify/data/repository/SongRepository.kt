@@ -115,6 +115,8 @@ class SongRepository @Inject constructor(
         nSongs: List<NSong>,
         outputDir: String = getBaseDir(),
         maxConcurrent: Int = 5,
+        // False when the songs come from the server: they're already in the account.
+        record: Boolean = true,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Map<String, Song> = withContext(Dispatchers.IO) {
         if (!Python.isStarted()) {
@@ -188,7 +190,7 @@ class SongRepository @Inject constructor(
             .filterNotNull()
             .toMap()
 
-        actionRepository.likedSongs(songMap.values.toList())
+        if (record) actionRepository.likedSongs(songMap.values.toList())
 
         val lookup = songMap + existingSongs.associateBy { it.uuid.toString() }
         return@withContext lookup
