@@ -1,5 +1,6 @@
 package com.yatharth.musitify.auth
 
+import com.yatharth.musitify.network.ServerConfig
 import okhttp3.Authenticator
 import okhttp3.Interceptor
 import okhttp3.Request
@@ -11,13 +12,18 @@ import javax.inject.Singleton
 private fun isCredentialPath(path: String) =
     path.endsWith("/auth/login") || path.endsWith("/auth/signup")
 
-/** Adds `Authorization: Bearer <token>` to every call except login and signup. */
+/**
+ * Adds `Authorization: Bearer <token>` to calls to the sync server, except login and signup.
+ * Requests to any other host never get the token.
+ */
 @Singleton
 class AuthInterceptor @Inject constructor(
     private val tokenStore: TokenStore,
+    private val serverConfig: ServerConfig,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        if (!serverConfig.isServerUrl(request.url)) return chain.proceed(request)
         if (isCredentialPath(request.url.encodedPath)) return chain.proceed(request)
         val token = tokenStore.token() ?: return chain.proceed(request) // server answers 401
         return chain.proceed(

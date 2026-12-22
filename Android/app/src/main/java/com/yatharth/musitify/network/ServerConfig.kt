@@ -31,6 +31,15 @@ class ServerConfig @Inject constructor(
         return true
     }
 
+    /**
+     * True when [url] points at the sync server (same scheme, host and port). The token is only
+     * ever attached to such requests, whatever else the shared client is used for.
+     */
+    fun isServerUrl(url: HttpUrl): Boolean {
+        val base = cached?.toHttpUrlOrNull() ?: return false
+        return url.scheme == base.scheme && url.host == base.host && url.port == base.port
+    }
+
     /** [path] relative to the server root, e.g. "auth/login". */
     suspend fun endpoint(path: String): HttpUrl =
         (baseUrl().trimEnd('/') + "/" + path.trimStart('/')).toHttpUrlOrNull()
