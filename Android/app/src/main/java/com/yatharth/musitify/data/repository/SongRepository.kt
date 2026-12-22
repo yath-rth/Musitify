@@ -163,7 +163,7 @@ class SongRepository @Inject constructor(
                             timeHeard = 0,
                             filePath = outputDir + File.separator + "$songPath.mp3",
                             artPath = outputDir + File.separator + "$songPath.webp",
-                            downloadedAt = nSong.downloaded_at,
+                            downloadedAt = nSong.downloaded_at ?: System.currentTimeMillis(),
                             url = nSong.url,
                             uuid = UUID.fromString(nSong.id)
                         )

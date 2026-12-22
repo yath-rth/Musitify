@@ -28,12 +28,12 @@ import java.util.UUID
 class SyncController @Inject constructor(
     val songRepository: SongRepository,
     val playlistRepository: PlaylistRepository,
-    val settingsRepository: SettingsRepository
+    val settingsRepository: SettingsRepository,
+    private val client: OkHttpClient,
+    private val serverConfig: ServerConfig
 ) {
     private val TAG = "SyncController"
-    private val client = OkHttpClient()
-    private val URL = "http://localhost:8080/sync"
-    val JSON: MediaType? = "application/json; charset=utf-8".toMediaTypeOrNull()
+    val JSON: MediaType? = JSON_MEDIA_TYPE
 
     suspend fun sendData() {
         Log.d(TAG, "Syncing data...")
@@ -80,8 +80,8 @@ class SyncController @Inject constructor(
 
 
         val request = Request.Builder()
-            .url("$URL/bootstrap")
-            .post(Json.encodeToString(syncPayload).toRequestBody(JSON))
+            .url(serverConfig.endpoint("sync/bootstrap"))
+            .post(NetworkJson.encodeToString(syncPayload).toRequestBody(JSON))
             .build()
 
         try {
@@ -103,7 +103,7 @@ class SyncController @Inject constructor(
     suspend fun receiveData() {
         val request = Request
             .Builder()
-            .url(URL)
+            .url(serverConfig.endpoint("sync"))
             .get()
             .build()
 
@@ -114,7 +114,7 @@ class SyncController @Inject constructor(
                         throw IOException("Fetch failed ${response.body}")
                     }
 
-                    val payload = Json.decodeFromString<FetchLibraryPayload>(response.body.string())
+                    val payload = NetworkJson.decodeFromString<FetchLibraryPayload>(response.body.string())
                     Log.d(TAG, payload.toString())
 
                     val nSongs = payload.likedSongs

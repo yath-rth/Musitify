@@ -24,12 +24,12 @@ import javax.inject.Singleton
 class ActionController @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val actionRepository: ActionRepository,
-    private val remoteChangesManager: RemoteChangesManager
+    private val remoteChangesManager: RemoteChangesManager,
+    private val client: OkHttpClient,
+    private val serverConfig: ServerConfig
 ) {
     private val TAG = "ActionController"
-    private val client = OkHttpClient()
-    private val URL = "http://localhost:8080/actions"
-    val JSON: MediaType? = "application/json; charset=utf-8".toMediaTypeOrNull()
+    val JSON: MediaType? = JSON_MEDIA_TYPE
 
     suspend fun pushActions() {
         val device_id: String = settingsRepository.getSettingByName("device_id")?.value ?: run {
@@ -46,8 +46,8 @@ class ActionController @Inject constructor(
         )
 
         val request = Request.Builder()
-            .url(URL)
-            .post(Json.encodeToString(actionPayload).toRequestBody(JSON))
+            .url(serverConfig.endpoint("actions"))
+            .post(NetworkJson.encodeToString(actionPayload).toRequestBody(JSON))
             .build()
 
         try {
@@ -70,7 +70,7 @@ class ActionController @Inject constructor(
 
     suspend fun pullActions() {
         val lastFetchedId = actionRepository.getLastCursor()
-        val url = URL.toHttpUrl().newBuilder()
+        val url = serverConfig.endpoint("actions").newBuilder()
             .addQueryParameter("lastFetchedActionId", lastFetchedId.toString())
             .build()
 
@@ -86,7 +86,7 @@ class ActionController @Inject constructor(
                         throw IOException("Fetch failed ${response.body}")
                     }
 
-                    val payload = Json.decodeFromString<FetchActionsPayload>(response.body.string())
+                    val payload = NetworkJson.decodeFromString<FetchActionsPayload>(response.body.string())
                     Log.d(TAG, payload.toString())
 
                     val nActions = payload.actions
