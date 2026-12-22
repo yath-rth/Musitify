@@ -292,11 +292,19 @@ class HomeScreenViewModel(
 
     /** Push + pull + queue missing downloads, in [SyncManager]'s scope. Ignored while a sync runs. */
     fun syncLibrary() {
+        if (!syncManager.canSync()) {
+            _message.value = "Sign in to sync your library (Settings → Account)"
+            return
+        }
         syncManager.sync()
     }
 
     /** Pull only. Ignored while a sync runs. */
     fun fetchLibrary() {
+        if (!syncManager.canSync()) {
+            _message.value = "Sign in to sync your library (Settings → Account)"
+            return
+        }
         syncManager.fetch()
     }
 

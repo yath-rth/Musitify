@@ -1,5 +1,7 @@
 package com.yatharth.musitify.data
 
+import com.yatharth.musitify.data.viewmodel.AuthViewModel
+import com.yatharth.musitify.data.viewmodel.AccountViewModel
 import com.yatharth.musitify.auth.AuthState
 import com.yatharth.musitify.auth.SessionManager
 import com.yatharth.musitify.data.repository.ActionRepository
@@ -67,6 +69,8 @@ val repositoryModule = module {
     viewModelOf(::PlaybackControllerViewModel)
     viewModelOf(::StatsViewModel)
     viewModelOf(::SettingsViewModel)
+    viewModelOf(::AuthViewModel)
+    viewModelOf(::AccountViewModel)
 }
 
 /** Engine paths for the app: songs in [AppPaths.musicDir], covers in [AppPaths.coversDir]. */

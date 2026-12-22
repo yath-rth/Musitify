@@ -110,6 +110,7 @@ import com.yatharth.musitify.ui.elements.RenamePlaylistDialog
 import com.yatharth.musitify.ui.elements.RenameSongDialog
 import com.yatharth.musitify.ui.elements.ReorderableSongList
 import com.yatharth.musitify.ui.elements.SettingsDialog
+import com.yatharth.musitify.ui.elements.AccountDialog
 import com.yatharth.musitify.ui.elements.ShadowBox
 import com.yatharth.musitify.ui.elements.SleepTimerDialog
 import com.yatharth.musitify.ui.elements.SongContextMenuDialog
@@ -147,6 +148,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun HomeScreen(
     modifier: Modifier,
+    signedInAs: String? = null,
+    onSignIn: () -> Unit = {},
     homeScreenViewModel: HomeScreenViewModel = koinViewModel(),
     playbackControllerViewModel: PlaybackControllerViewModel = koinViewModel(),
     addSongsViewModel: AddSongsViewModel = koinViewModel(),
@@ -167,6 +170,7 @@ fun HomeScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(HomeTab.LIBRARY) }
     var url by remember { mutableStateOf("") }
@@ -923,7 +927,20 @@ fun HomeScreen(
 
     // Desktop: settings (gear in the header)
     if (showSettingsDialog) {
-        SettingsDialog(onDismiss = { showSettingsDialog = false })
+        SettingsDialog(
+            onDismiss = { showSettingsDialog = false },
+            signedInAs = signedInAs,
+            onAccount = {
+                showSettingsDialog = false
+                if (signedInAs != null) showAccountDialog = true else onSignIn()
+            },
+        )
+    }
+    if (showAccountDialog && signedInAs != null) {
+        AccountDialog(
+            onDismiss = { showAccountDialog = false },
+            onMessage = { announcements.trySend(it) },
+        )
     }
 }
 

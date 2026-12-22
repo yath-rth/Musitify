@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
@@ -56,7 +57,11 @@ import javax.swing.UIManager
  * folder is applied as soon as it is chosen.
  */
 @Composable
-fun SettingsDialog(onDismiss: () -> Unit) {
+fun SettingsDialog(
+    onDismiss: () -> Unit,
+    signedInAs: String? = null,
+    onAccount: () -> Unit = {},
+) {
     val settingsViewModel = koinViewModel<SettingsViewModel>()
     val homeScreenViewModel = koinViewModel<HomeScreenViewModel>()
 
@@ -156,6 +161,28 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                 if (musicDirChanged) "New downloads will be saved here. Existing songs stay where they are."
                 else "New downloads are saved to this folder. Existing songs stay where they are."
             )
+
+            // ── Account ─────────────────────────────────────────────────────
+            SectionLabel("ACCOUNT")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = signedInAs?.let { "Signed in as $it" } ?: "Not signed in. Sync needs an account.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = text,
+                    modifier = Modifier.weight(1f)
+                )
+                ActionButton(
+                    label = if (signedInAs != null) "MANAGE…" else "SIGN IN…",
+                    icon = { Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = text) },
+                    bgColor = cardBorder.copy(alpha = 0.1f),
+                    color = text,
+                    onClick = onAccount
+                )
+            }
 
             // ── Sync ────────────────────────────────────────────────────────
             SectionLabel("LIBRARY SYNC")

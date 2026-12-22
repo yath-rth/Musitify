@@ -86,6 +86,9 @@ class SyncManager(
         }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** False while signed out: [sync] and [fetch] then do nothing. */
+    fun canSync(): Boolean = isSignedIn()
+
     private val running = AtomicBoolean(false)
     @Volatile private var current: Job? = null
 
