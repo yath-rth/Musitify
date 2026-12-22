@@ -1,5 +1,7 @@
 package com.yatharth.musitify.network
 
+import com.yatharth.musitify.auth.AuthInterceptor
+import com.yatharth.musitify.auth.SessionExpiredAuthenticator
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -24,10 +26,19 @@ val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
+    /**
+     * The one client for the sync server. Adds the Bearer token and turns a 401 into
+     * "signed out". Nothing here logs headers, so the token never reaches logcat.
+     */
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient =
+    fun provideOkHttpClient(
+        authInterceptor: AuthInterceptor,
+        sessionExpiredAuthenticator: SessionExpiredAuthenticator,
+    ): OkHttpClient =
         OkHttpClient.Builder()
+            .addInterceptor(authInterceptor)
+            .authenticator(sessionExpiredAuthenticator)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
