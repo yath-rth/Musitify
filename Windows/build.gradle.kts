@@ -54,6 +54,9 @@ dependencies {
     // Networking (same as Android)
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
+    // Windows DPAPI (Crypt32Util) to keep the session token encrypted for this Windows user
+    implementation("net.java.dev.jna:jna-platform:5.17.0")
+
     // Playback (replaces ExoPlayer)
     listOf("base", "graphics", "media", "swing").forEach {
         implementation("org.openjfx:javafx-$it:$javafxVersion:$javafxPlatform")

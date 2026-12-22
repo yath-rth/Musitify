@@ -27,11 +27,22 @@ object SyncConfig {
         settings.getSettingByName(SERVER_URL_KEY)?.value?.trim()?.takeIf { it.isNotEmpty() }
             ?: DEFAULT_SERVER_URL
 
+    /** The server last resolved by [endpoint]; the auth token is only sent there. */
+    @Volatile private var lastServer: HttpUrl? = null
+
     /** `{base}/{path}`; throws [IOException] when the configured URL is not a valid http(s) URL. */
     suspend fun endpoint(settings: SettingsRepository, path: String): HttpUrl {
         val base = baseUrl(settings)
-        return "${base.trimEnd('/')}/$path".toHttpUrlOrNull()
+        val url = "${base.trimEnd('/')}/$path".toHttpUrlOrNull()
             ?: throw IOException("Invalid server URL: $base")
+        lastServer = url
+        return url
+    }
+
+    /** True when [url] is on the sync server (same scheme, host and port). */
+    fun isServerUrl(url: HttpUrl): Boolean {
+        val server = lastServer ?: return false
+        return url.scheme == server.scheme && url.host == server.host && url.port == server.port
     }
 
     /** Same as Android: read `device_id`, or create and store one if missing. */
