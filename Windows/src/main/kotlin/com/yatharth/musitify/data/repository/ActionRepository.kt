@@ -185,6 +185,19 @@ class ActionRepository(
 
     suspend fun pruneSynced() = syncActionDao.pruneSynced()
 
+    /** Drops the outbox, the history and the cursor: they belong to the previous account. */
+    suspend fun resetForNewAccount() {
+        syncActionDao.deleteAll()
+        setCursor(0L)
+    }
+
+    /** Rewrites queued actions after a local id was replaced by the server's. */
+    suspend fun remapSongUuid(oldUuid: String, newUuid: String) =
+        syncActionDao.remapSongUuid(oldUuid, newUuid)
+
+    suspend fun remapPlaylistUuid(oldUuid: String, newUuid: String) =
+        syncActionDao.remapPlaylistUuid(oldUuid, newUuid)
+
     suspend fun hasAction(actionUuid: String): Boolean =
         syncActionDao.getByActionUuid(actionUuid) != null
 

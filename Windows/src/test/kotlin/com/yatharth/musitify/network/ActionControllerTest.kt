@@ -170,9 +170,9 @@ class ActionControllerTest {
     fun failedSecondChunkKeepsFirstChunkSynced() = runBlocking {
         val uuids = recordActions(70)
         server.enqueue(ok())
-        server.enqueue(MockResponse.Builder().code(404).body("duplicate").build())
+        server.enqueue(MockResponse.Builder().code(500).body("boom").build())
         val e = assertFailsWith<IOException> { controller.pushActions() }
-        assertEquals("Sync failed: 404 duplicate (pushed 50 of 70)", e.message)
+        assertEquals("Sync failed: 500 boom (pushed 50 of 70)", e.message)
         assertEquals(uuids.drop(50), actions.getUnsyncedActions().map { it.actionUuid }.sorted())
 
         // The retry only sends what is still unsynced.
@@ -180,6 +180,28 @@ class ActionControllerTest {
         server.enqueue(ok())
         assertEquals(20, controller.pushActions())
         assertEquals(uuids.drop(50), pushedUuids(server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8()))
+    }
+
+    @Test
+    fun rejectedBatchIsRetriedOneByOneAndDropsOnlyTheBadAction() = runBlocking {
+        val uuids = recordActions(3)
+        server.enqueue(MockResponse.Builder().code(404).body("duplicate").build()) // the batch
+        server.enqueue(ok())
+        server.enqueue(MockResponse.Builder().code(404).body("duplicate").build()) // the bad one
+        server.enqueue(ok())
+        assertEquals(3, controller.pushActions())
+        assertEquals(3, pushedUuids(server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8()).size)
+        val singles = (1..3).map { pushedUuids(server.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8()) }
+        assertEquals(uuids.map { listOf(it) }, singles)
+        assertTrue(actions.getUnsyncedActions().isEmpty())
+    }
+
+    @Test
+    fun renamesAreNotSentButLeaveTheQueue() = runBlocking {
+        actions.recordPlaylistRenamed(UUID.randomUUID().toString(), "Old", "New")
+        assertEquals(0, controller.pushActions())
+        assertTrue(actions.getUnsyncedActions().isEmpty())
+        assertEquals(0, server.requestCount)
     }
 
     @Test

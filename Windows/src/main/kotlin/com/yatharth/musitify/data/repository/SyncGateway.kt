@@ -29,6 +29,15 @@ interface SyncGateway {
      * [onProgress] gets (applied, total). Default: nothing to merge.
      */
     suspend fun mergeSnapshot(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Int = 0
+
+    /** Pushes only new likes and playlists (see SyncManager). Default: nothing. */
+    suspend fun pushCreates(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Int = 0
+
+    /** Forgets the outbox and the pull cursor: they belong to the previous account. */
+    suspend fun resetForAccount() {}
+
+    /** Queues actions for the local library the account lacks; returns how many. */
+    suspend fun recordLocalLibraryMissing(): Int = 0
 }
 
 /** Default until sync is wired: does nothing. */

@@ -1,5 +1,7 @@
 package com.yatharth.musitify.data
 
+import com.yatharth.musitify.auth.AuthState
+import com.yatharth.musitify.auth.SessionManager
 import com.yatharth.musitify.data.repository.ActionRepository
 import com.yatharth.musitify.data.repository.LibraryDownloadAdapter
 import com.yatharth.musitify.data.repository.MediaControllerRepository
@@ -44,7 +46,12 @@ val repositoryModule = module {
     single { IdManager(get()) }
     single { SyncLibraryReconciler(get(), get(), get(), get(), get()) }
     // App-wide sync runner (own scope). Uses whichever SyncGateway wins (syncModule overrides the no-op).
-    single { SyncManager(get(), get(), get()) }
+    single {
+        // Signed-in state lives in syncModule; without it (some tests) sync isn't gated.
+        SyncManager(get(), get(), get(), isSignedIn = {
+            getKoin().getOrNull<SessionManager>()?.state?.value?.let { it is AuthState.SignedIn } ?: true
+        })
+    }
     single { YouTubeSearchRepository() }
     single {
         // A preview pauses the library, the way audio focus does on Android.

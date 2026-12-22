@@ -1,5 +1,6 @@
 package com.yatharth.musitify.network
 
+import com.yatharth.musitify.auth.SignInKind
 import com.yatharth.musitify.data.repository.SyncGateway
 import com.yatharth.musitify.data.repository.SyncLibraryReconciler
 import com.yatharth.musitify.engine.DownloadJob
@@ -67,6 +68,8 @@ class SyncManager(
     private val reconciler: SyncLibraryReconciler,
     private val downloadQueue: DownloadQueue,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** Sync talks to a per-account server: nothing runs while this is false. */
+    private val isSignedIn: () -> Boolean = { true },
 ) {
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
@@ -84,21 +87,63 @@ class SyncManager(
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private val running = AtomicBoolean(false)
+    @Volatile private var current: Job? = null
 
     /** Push, pull and queue missing downloads. Returns the run's job, or null if one is already running. */
-    fun sync(): Job? = launchRun(push = true)
+    fun sync(): Job? = launchRun { run(push = true) }
 
     /** Pull only (plus queueing missing downloads). Null if a run is already in progress. */
-    fun fetch(): Job? = launchRun(push = false)
+    fun fetch(): Job? = launchRun { run(push = false) }
 
-    private fun launchRun(push: Boolean): Job? {
+    /**
+     * The first sync after signing in. What it does depends on whose library is on this device:
+     *  - same account as last time: a normal sync;
+     *  - another account: the old outbox and cursor are dropped and the account's library is
+     *    merged in from scratch; the previous account's library is not uploaded;
+     *  - the first account ever here: as above, then this device's own library is queued as
+     *    actions and pushed, so it joins the account.
+     * Waits for a run already in progress (it is cancelled on sign-out anyway).
+     */
+    fun onSignedIn(kind: SignInKind): Job = scope.launch {
+        current?.join()
+        launchRun {
+            if (kind != SignInKind.SAME_ACCOUNT) {
+                gateway.resetForAccount()
+                _status.value = SyncStatus.Merging(0, 0)
+                val merged = gateway.mergeSnapshot { done, total -> _status.value = SyncStatus.Merging(done, total) }
+                _status.value = SyncStatus.Pulling
+                val pulled = gateway.pullActions { done, total -> _status.value = SyncStatus.Applying(done, total) }
+                if (kind == SignInKind.FIRST_ON_DEVICE) {
+                    gateway.recordLocalLibraryMissing()
+                    val done = run(push = true)
+                    done.copy(pulled = done.pulled + pulled, merged = done.merged + merged)
+                } else {
+                    val missing = reconciler.missingLikedSongs()
+                    val queued = if (missing.isNotEmpty() && downloadQueue.enqueueSync(missing) != null) missing.size else 0
+                    SyncStatus.Done(0, pulled, queued, System.currentTimeMillis(), merged = merged)
+                }
+            } else run(push = true)
+        }?.join()
+    }
+
+    /** Stops a run in progress: the session it was using has ended. */
+    fun onSignedOut() {
+        current?.cancel()
+    }
+
+    private fun launchRun(block: suspend () -> SyncStatus.Done): Job? {
+        if (!isSignedIn()) return null
         if (!running.compareAndSet(false, true)) return null
         return scope.launch {
             try {
                 val result = try {
-                    run(push)
+                    block()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: SessionExpiredException) {
+                    // SessionManager has already moved to signed-out; the sign-in screen says why.
+                    _status.value = SyncStatus.Idle
+                    return@launch
                 } catch (e: Exception) {
                     SyncStatus.Failed(e.message ?: e.javaClass.simpleName, System.currentTimeMillis())
                 }
@@ -110,13 +155,19 @@ class SyncManager(
             } finally {
                 running.set(false)
             }
-        }
+        }.also { current = it }
     }
 
+    /**
+     * New likes and playlists are pushed first: the server may keep its own id for them (a song
+     * url it already knows, a playlist name the account already has). The snapshot merge then
+     * adopts those ids locally, so the rest of the outbox (playlist entries, removals) is sent
+     * with ids the server knows.
+     */
     private suspend fun run(push: Boolean): SyncStatus.Done {
-        val pushed = if (push) {
+        var pushed = if (push) {
             _status.value = SyncStatus.Pushing(0, 0)
-            gateway.pushActions { done, total -> _status.value = SyncStatus.Pushing(done, total) }
+            gateway.pushCreates { done, total -> _status.value = SyncStatus.Pushing(done, total) }
         } else 0
 
         _status.value = SyncStatus.Merging(0, 0)
@@ -125,10 +176,16 @@ class SyncManager(
             gateway.mergeSnapshot { done, total -> _status.value = SyncStatus.Merging(done, total) }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SessionExpiredException) {
+            throw e
         } catch (e: Exception) {
             snapshotError = e.message ?: e.javaClass.simpleName
             System.err.println("SyncManager: $snapshotError")
             0
+        }
+
+        if (push) {
+            pushed += gateway.pushActions { done, total -> _status.value = SyncStatus.Pushing(done, total) }
         }
 
         _status.value = SyncStatus.Pulling

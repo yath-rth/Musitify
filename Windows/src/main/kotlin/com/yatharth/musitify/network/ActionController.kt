@@ -49,13 +49,31 @@ class ActionController(
     private val remoteChangesManager: RemoteChangesManager,
     private val client: OkHttpClient = OkHttpClient(),
     private val pushBatchSize: Int = PUSH_BATCH_SIZE,
+    private val accountLibrary: AccountLibrary? = null,
 ) : SyncGateway {
 
     private val tag = "ActionController"
 
-    override suspend fun pushActions(onProgress: (done: Int, total: Int) -> Unit): Int {
+    override suspend fun pushActions(onProgress: (done: Int, total: Int) -> Unit): Int =
+        push(types = null, onProgress = onProgress)
+
+    override suspend fun pushCreates(onProgress: (done: Int, total: Int) -> Unit): Int =
+        push(types = CREATES, onProgress = onProgress)
+
+    /**
+     * Pushes the outbox (only [types] when given), oldest first, in batches; each batch is marked
+     * synced right after its 2xx. The server rejects a whole batch for one bad action (404 for an
+     * already-seen actionUuid or an unknown id, 400 for an unknown type), so a rejected batch is
+     * retried one action at a time and the single bad action is dropped rather than blocking the
+     * queue forever. Types the server doesn't know (renames) are marked synced without sending.
+     */
+    private suspend fun push(types: Set<ActionType>?, onProgress: (done: Int, total: Int) -> Unit): Int {
         // Snapshot actions are stored as synced; this is a second guard so they never reach the server.
-        val unsyncedActions = actionRepository.getUnsyncedActionsInOrder().filterNot { isSnapshotUuid(it.actionUuid) }
+        val queued = actionRepository.getUnsyncedActionsInOrder()
+            .filterNot { isSnapshotUuid(it.actionUuid) }
+            .filter { types == null || it.type in types }
+        val (unsupported, unsyncedActions) = queued.partition { it.type in UNSUPPORTED_BY_SERVER }
+        if (unsupported.isNotEmpty()) actionRepository.markSynced(unsupported.map { it.actionUuid })
         if (unsyncedActions.isEmpty()) return 0
         val deviceId = SyncConfig.deviceId(settingsRepository)
         val url = SyncConfig.endpoint(settingsRepository, ACTIONS_PATH)
@@ -63,32 +81,49 @@ class ActionController(
         var pushed = 0
         onProgress(0, total)
 
-        for (chunk in unsyncedActions.chunked(pushBatchSize.coerceAtLeast(1))) {
-            val actionPayload = PushActionsPayload(
-                deviceId = deviceId,
-                actions = chunk.map { it.withoutNullUuids() }
-            )
+        suspend fun send(batch: List<SyncAction>) {
+            val actionPayload = PushActionsPayload(deviceId = deviceId, actions = batch.map { it.withoutNullUuids() })
             val request = Request.Builder()
                 .url(url)
                 .post(SyncConfig.encodeJson.encodeToString(actionPayload).toRequestBody(SyncConfig.JSON))
                 .build()
-
             withContext(Dispatchers.IO) {
-                try {
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw IOException("Sync failed: ${response.code} ${response.body.string()}")
-                        }
-                        println("$tag: Server response: ${response.body.string()}")
-                    }
-                } catch (e: IOException) {
-                    val base = if (e.message?.startsWith("Sync failed") == true) e.message!!
-                    else "Sync failed: ${e.message ?: e.javaClass.simpleName}"
-                    val msg = if (pushed > 0) "$base (pushed $pushed of $total)" else base
-                    throw if (msg == e.message) e else IOException(msg, e)
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw response.toApiException("Sync")
                 }
             }
+        }
 
+        for (chunk in unsyncedActions.chunked(pushBatchSize.coerceAtLeast(1))) {
+            try {
+                try {
+                    send(chunk)
+                } catch (e: ApiException) {
+                    if (e.code != 400 && e.code != 404) throw e
+                    if (chunk.size == 1) {
+                        System.err.println("$tag: dropping ${chunk[0].type} ${chunk[0].actionUuid}: ${e.message}")
+                    } else {
+                        for (action in chunk) {
+                            try {
+                                send(listOf(action))
+                            } catch (single: ApiException) {
+                                if (single.code != 400 && single.code != 404) throw single
+                                System.err.println("$tag: dropping ${action.type} ${action.actionUuid}: ${single.message}")
+                            }
+                            actionRepository.markSynced(listOf(action.actionUuid))
+                            pushed++
+                            onProgress(pushed, total)
+                        }
+                        continue
+                    }
+                }
+            } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: IOException) {
+                val base = if (e is ApiException) e.message ?: "Sync failed"
+                else "Sync failed: ${e.message ?: e.javaClass.simpleName}"
+                throw ApiException((e as? ApiException)?.code ?: 0, if (pushed > 0) "$base (pushed $pushed of $total)" else base)
+            }
             actionRepository.markSynced(chunk.map { it.actionUuid })
             pushed += chunk.size
             onProgress(pushed, total)
@@ -110,13 +145,11 @@ class ActionController(
         val body = withContext(Dispatchers.IO) {
             try {
                 client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Fetch failed: ${response.code} ${response.body.string()}")
-                    }
+                    if (!response.isSuccessful) throw response.toApiException("Fetch")
                     response.body.string()
                 }
             } catch (e: IOException) {
-                throw if (e.message?.startsWith("Fetch failed") == true) e
+                throw if (e is ApiException) e
                 else IOException("Fetch failed: ${e.message ?: e.javaClass.simpleName}", e)
             }
         }
@@ -166,28 +199,10 @@ class ActionController(
      * actions carry the rows' original timestamps, the real unlike / delete / remove is newer.
      */
     override suspend fun mergeSnapshot(onProgress: (done: Int, total: Int) -> Unit): Int {
-        val url = SyncConfig.endpoint(settingsRepository, SYNC_PATH)
-        val request = Request.Builder().url(url).get().build()
-        val body = withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Library snapshot failed: ${response.code} ${response.body.string().take(200)}")
-                    }
-                    response.body.string()
-                }
-            } catch (e: IOException) {
-                throw if (e.message?.startsWith("Library snapshot failed") == true) e
-                else IOException("Library snapshot failed: ${e.message ?: e.javaClass.simpleName}", e)
-            }
-        }
-        val snapshot = try {
-            SyncConfig.decodeJson.decodeFromString<LibrarySnapshot>(body)
-        } catch (e: SerializationException) {
-            throw IOException("Library snapshot failed: bad response (${e.message})", e)
-        } catch (e: IllegalArgumentException) {
-            throw IOException("Library snapshot failed: bad response (${e.message})", e)
-        }
+        val snapshot = fetchSnapshot()
+        // First, so local rows the server knows under another id are matched, and the outbox
+        // (pushed after this) points at the server's ids.
+        accountLibrary?.adoptServerIds(snapshot)
 
         val newActions = snapshotActions(snapshot)
             .chunked(INSERT_CHUNK)
@@ -195,6 +210,39 @@ class ActionController(
         onProgress(0, newActions.size)
         if (newActions.isNotEmpty()) remoteChangesManager.apply(newActions, onProgress)
         return newActions.size
+    }
+
+    /** `GET {base}/sync`: the account's whole library. */
+    suspend fun fetchSnapshot(): LibrarySnapshot {
+        val url = SyncConfig.endpoint(settingsRepository, SYNC_PATH)
+        val request = Request.Builder().url(url).get().build()
+        val body = withContext(Dispatchers.IO) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw response.toApiException("Library snapshot")
+                    response.body.string()
+                }
+            } catch (e: IOException) {
+                throw if (e is ApiException) e
+                else IOException("Library snapshot failed: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+        }
+        return try {
+            SyncConfig.decodeJson.decodeFromString<LibrarySnapshot>(body)
+        } catch (e: SerializationException) {
+            throw IOException("Library snapshot failed: bad response (${e.message})", e)
+        } catch (e: IllegalArgumentException) {
+            throw IOException("Library snapshot failed: bad response (${e.message})", e)
+        }
+    }
+
+    override suspend fun resetForAccount() = actionRepository.resetForNewAccount()
+
+    override suspend fun recordLocalLibraryMissing(): Int {
+        val library = accountLibrary ?: return 0
+        val snapshot = fetchSnapshot()
+        library.adoptServerIds(snapshot)
+        return library.recordLocalLibraryMissingFrom(snapshot)
     }
 
     private fun SyncAction.withoutNullUuids(): SyncAction = copy(
@@ -217,6 +265,12 @@ class ActionController(
 
         /** Small batches: one already-seen actionUuid makes the server reject the whole batch. */
         private const val PUSH_BATCH_SIZE = 50
+
+        /** Pushed first, so the snapshot can tell which ids the server kept for them. */
+        val CREATES = setOf(ActionType.SONG_LIKED, ActionType.PLAYLIST_CREATED)
+
+        /** Recorded locally but not accepted by the server (it would reject the whole batch). */
+        val UNSUPPORTED_BY_SERVER = setOf(ActionType.SONG_RENAMED, ActionType.PLAYLIST_RENAMED)
 
         /** Prefix of the actionUuids synthesised from `GET /sync`; such actions are never pushed. */
         const val SNAPSHOT_PREFIX = "snapshot:"

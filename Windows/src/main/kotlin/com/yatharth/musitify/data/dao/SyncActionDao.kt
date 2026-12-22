@@ -54,4 +54,17 @@ interface SyncActionDao {
     /** Unsynced actions in the order they happened (push order). */
     @Query("SELECT * FROM Actions WHERE isSynced = 0 ORDER BY createdAt ASC, localId ASC")
     suspend fun getUnsyncedByCreatedAt(): List<SyncAction>
+
+    // ---- Accounts ----
+
+    /** Forgets the whole outbox and history (account switch). */
+    @Query("DELETE FROM Actions")
+    suspend fun deleteAll()
+
+    /** Points queued actions at the server's id for a song (see AccountLibrary.adoptServerIds). */
+    @Query("UPDATE Actions SET songUuid = :newUuid WHERE songUuid = :oldUuid AND isSynced = 0")
+    suspend fun remapSongUuid(oldUuid: String, newUuid: String)
+
+    @Query("UPDATE Actions SET playlistUuid = :newUuid WHERE playlistUuid = :oldUuid AND isSynced = 0")
+    suspend fun remapPlaylistUuid(oldUuid: String, newUuid: String)
 }
