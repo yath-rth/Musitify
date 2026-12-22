@@ -266,7 +266,7 @@ class HomeScreenViewModel @Inject constructor(
         }
     }
 
-    val syncStatus = librarySync.status
+    val syncResults = librarySync.results
 
     /** Push local changes, then pull other devices'. Runs in the app scope, not this screen's. */
     fun syncLibrary() = librarySync.sync()

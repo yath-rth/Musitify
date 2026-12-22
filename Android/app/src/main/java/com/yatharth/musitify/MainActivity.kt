@@ -12,7 +12,7 @@ import com.yatharth.musitify.ui.theme.MusitifyTheme
 import com.yatharth.musitify.data.repository.PlaylistRepository
 import com.yatharth.musitify.data.repository.SettingsRepository
 import com.yatharth.musitify.data.repository.SongRepository
-import com.yatharth.musitify.ui.screens.HomeScreen
+import com.yatharth.musitify.ui.screens.MusitifyRoot
 import com.yatharth.musitify.util.LegacyFixer
 import dagger.hilt.android.AndroidEntryPoint
 import jakarta.inject.Inject
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MusitifyTheme {
-                HomeScreen(modifier = Modifier)
+                MusitifyRoot()
             }
         }
     }

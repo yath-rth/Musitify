@@ -1,5 +1,8 @@
 package com.yatharth.musitify.ui.screens
 
+import com.yatharth.musitify.network.SyncStatus
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.QueueMusic
 import com.yatharth.musitify.ui.elements.EmptyState
@@ -132,6 +135,8 @@ import java.io.File
 @Composable
 fun HomeScreen(
     modifier: Modifier,
+    isSignedIn: Boolean = false,
+    onOpenAccount: () -> Unit = {},
     homeScreenViewModel: HomeScreenViewModel = hiltViewModel(),
     playbackControllerViewModel: PlaybackControllerViewModel = hiltViewModel(),
     addSongsViewModel: AddSongsViewModel = hiltViewModel(),
@@ -207,6 +212,17 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         for (message in announcements) snackbarHostState.showSnackbar(message)
     }
+    // Say how a sync went; it runs in the background so this is the only feedback.
+    LaunchedEffect(Unit) {
+        homeScreenViewModel.syncResults.collect { st -> when (st) {
+            is SyncStatus.Done -> announcements.trySend(
+                if (st.pushed == 0 && st.pulled == 0) "Library is up to date"
+                else "Synced · sent ${st.pushed}, received ${st.pulled}"
+            )
+            is SyncStatus.Failed -> announcements.trySend(st.message)
+            else -> {}
+        } }
+    }
     LaunchedEffect(previewError) {
         previewError?.let {
             announcements.trySend(it)
@@ -260,7 +276,10 @@ fun HomeScreen(
                 AppHeader(
                     tab = tab,
                     onTabSelected = { tab = it },
-                    onSync = { homeScreenViewModel.syncLibrary() },
+                    // Signed out, the sync button leads to sign-in instead.
+                    onSync = { if (isSignedIn) homeScreenViewModel.syncLibrary() else onOpenAccount() },
+                    isSignedIn = isSignedIn,
+                    onOpenAccount = onOpenAccount,
                     onAddSongs = { showAddDialog = true }
                 )
                 // Pinned in the top bar so search is reachable without scrolling.
@@ -918,6 +937,8 @@ private fun AppHeader(
     onTabSelected: (HomeTab) -> Unit,
     onSync: () -> Unit,
     onAddSongs: () -> Unit,
+    isSignedIn: Boolean,
+    onOpenAccount: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -967,6 +988,14 @@ private fun AppHeader(
                 Icon(
                     imageVector = Icons.Outlined.Sync,
                     contentDescription = "Sync library",
+                    tint = cardBorder,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+            CustomButton(onClick = onOpenAccount) {
+                Icon(
+                    imageVector = if (isSignedIn) Icons.Outlined.AccountCircle else Icons.Outlined.Login,
+                    contentDescription = if (isSignedIn) "Account" else "Sign in to sync",
                     tint = cardBorder,
                     modifier = Modifier.padding(8.dp)
                 )

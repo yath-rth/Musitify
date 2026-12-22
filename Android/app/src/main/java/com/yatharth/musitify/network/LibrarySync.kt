@@ -12,7 +12,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -57,6 +60,10 @@ class LibrarySync @Inject constructor(
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
+    /** Each finished pass (Done or Failed), once, for toasts. Not replayed to new screens. */
+    private val _results = MutableSharedFlow<SyncStatus>(extraBufferCapacity = 4)
+    val results: SharedFlow<SyncStatus> = _results.asSharedFlow()
+
     init {
         sessionManager.listener = this
     }
@@ -81,7 +88,7 @@ class LibrarySync @Inject constructor(
     private fun launchExclusive(block: suspend () -> SyncStatus) {
         current = scope.launch {
             mutex.withLock {
-                _status.value = try {
+                val result = try {
                     block()
                 } catch (e: CancellationException) {
                     throw e
@@ -94,6 +101,8 @@ class LibrarySync @Inject constructor(
                     Log.e(TAG, "Sync crashed", e)
                     SyncStatus.Failed("Sync failed: ${e.message}")
                 }
+                _status.value = result
+                if (result !is SyncStatus.Idle) _results.tryEmit(result)
             }
         }
     }
