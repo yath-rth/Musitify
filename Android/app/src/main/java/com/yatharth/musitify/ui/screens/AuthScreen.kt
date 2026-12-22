@@ -39,6 +39,8 @@ import com.yatharth.musitify.ui.elements.SegmentedControl
 import com.yatharth.musitify.ui.elements.ShadowBox
 import com.yatharth.musitify.ui.theme.adaptiveTypography
 import com.yatharth.musitify.ui.theme.danger
+import com.yatharth.musitify.ui.theme.itemsBg
+import androidx.compose.ui.graphics.compositeOver
 import com.yatharth.musitify.ui.theme.dotGridBackground
 import com.yatharth.musitify.ui.theme.primaryAction
 import com.yatharth.musitify.ui.theme.text
@@ -90,7 +92,8 @@ fun AuthScreen(
             )
 
             if (signedOutMessage != null) {
-                ShadowBox(bgColor = danger.copy(alpha = 0.12f), alignment = Alignment.TopStart) {
+                // Opaque: ShadowBox draws its dark shadow underneath, which would show through.
+                ShadowBox(bgColor = danger.copy(alpha = 0.12f).compositeOver(itemsBg), alignment = Alignment.TopStart) {
                     Text(
                         text = signedOutMessage,
                         style = adaptiveTypography().bodyMedium,

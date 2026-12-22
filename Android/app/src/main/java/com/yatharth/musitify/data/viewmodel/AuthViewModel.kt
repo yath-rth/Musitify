@@ -53,6 +53,14 @@ class AuthViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { _state.update { it.copy(serverUrl = serverConfig.baseUrl()) } }
+        // This ViewModel outlives a session. When it ends, come back to a clean login form.
+        viewModelScope.launch {
+            sessionManager.state.collect { auth ->
+                if (auth is AuthState.SignedOut) _state.update {
+                    AuthUiState(username = it.username, serverUrl = it.serverUrl)
+                }
+            }
+        }
     }
 
     fun setMode(mode: AuthMode) = _state.update {
