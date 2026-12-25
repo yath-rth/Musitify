@@ -50,7 +50,11 @@ class SongRepository @Inject constructor(
     ): Song? = withContext(Dispatchers.IO) {
 
         // Check to see if it is a new song or else return the existing instead of wasting time
-        // downloading a pre-existing song
+//        // downloading a pre-existing song
+//        val url = if (_url.contains("music.")) {
+//            _url.replace("music.", "")
+//        } else _url
+
         val exists = songDao.getSongByUrl(url = url)
         if (exists != null) return@withContext exists
 
