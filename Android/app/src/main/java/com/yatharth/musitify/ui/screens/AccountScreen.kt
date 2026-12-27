@@ -46,6 +46,7 @@ import com.yatharth.musitify.ui.elements.AuthField
 import com.yatharth.musitify.ui.elements.CustomButton
 import com.yatharth.musitify.ui.elements.MusitifyDialog
 import com.yatharth.musitify.ui.elements.ShadowBox
+import com.yatharth.musitify.ui.elements.SyncDownloadsCard
 import com.yatharth.musitify.ui.theme.adaptiveTypography
 import com.yatharth.musitify.ui.theme.cardBorder
 import com.yatharth.musitify.ui.theme.danger
@@ -61,6 +62,7 @@ fun AccountScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val syncStatus by viewModel.syncStatus.collectAsState()
+    val syncDownloads by viewModel.syncDownloads.collectAsState()
     var showPasswordDialog by remember { mutableStateOf(false) }
     var deviceToRevoke by remember { mutableStateOf<DeviceInfo?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
@@ -108,6 +110,10 @@ fun AccountScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+            }
+
+            if (!syncDownloads.isEmpty) {
+                SyncDownloadsCard(downloads = syncDownloads, modifier = Modifier.fillMaxWidth())
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {

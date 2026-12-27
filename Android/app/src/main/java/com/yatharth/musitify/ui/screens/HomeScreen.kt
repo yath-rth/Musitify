@@ -1,6 +1,7 @@
 package com.yatharth.musitify.ui.screens
 
 import com.yatharth.musitify.network.SyncStatus
+import com.yatharth.musitify.ui.elements.SyncDownloadsCard
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.SearchOff
@@ -148,6 +149,7 @@ fun HomeScreen(
     val uiState by playbackControllerViewModel.uiState.collectAsState()
     val addState by addSongsViewModel.state.collectAsState()
     val downloadJobs by addSongsViewModel.jobs.collectAsState()
+    val syncDownloads by homeScreenViewModel.syncDownloads.collectAsState()
     val songSortMode by homeScreenViewModel.songSortMode.collectAsState()
     val sleepTimerState by playbackControllerViewModel.sleepTimerState.collectAsState()
 
@@ -329,6 +331,18 @@ fun HomeScreen(
                 bottom = innerPadding.calculateBottomPadding() + 8.dp
             )
         ) {
+
+            // ---- Songs sync is bringing down from the account ----
+            if (!syncDownloads.isEmpty) {
+                item(key = "sync_downloads") {
+                    SyncDownloadsCard(
+                        downloads = syncDownloads,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp)
+                    )
+                }
+            }
 
             // ---- Download queue ----
             if (visibleJobs.isNotEmpty()) {

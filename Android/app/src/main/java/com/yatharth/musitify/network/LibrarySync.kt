@@ -10,6 +10,7 @@ import com.yatharth.musitify.auth.SessionManager
 import com.yatharth.musitify.auth.SignInKind
 import com.yatharth.musitify.data.entity.ActionType
 import com.yatharth.musitify.data.repository.ActionRepository
+import com.yatharth.musitify.service.SyncDownloadTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,7 @@ class LibrarySync @Inject constructor(
     private val actionController: ActionController,
     private val actionRepository: ActionRepository,
     private val networkMonitor: NetworkMonitor,
+    private val syncDownloads: SyncDownloadTracker,
 ) : SessionListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -174,6 +176,7 @@ class LibrarySync @Inject constructor(
         pendingFirstPass.set(null)
         retryJob?.cancel()
         current?.cancel()
+        syncDownloads.clear()
         failures = 0
         _status.value = SyncStatus.Idle
     }

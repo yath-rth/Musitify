@@ -10,6 +10,7 @@ import com.yatharth.musitify.data.repository.YouTubeResult
 import com.yatharth.musitify.data.repository.YouTubeSearchRepository
 import com.yatharth.musitify.music.PreviewPlayer
 import com.yatharth.musitify.network.LibrarySync
+import com.yatharth.musitify.service.SyncDownloadTracker
 import com.yatharth.musitify.ui.elements.SortMode
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -37,8 +38,12 @@ class HomeScreenViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val librarySync: LibrarySync,
     private val youTubeSearchRepository: YouTubeSearchRepository,
-    private val previewPlayer: PreviewPlayer
+    private val previewPlayer: PreviewPlayer,
+    syncDownloadTracker: SyncDownloadTracker,
 ) : ViewModel() {
+
+    /** Songs sync is downloading from the account, for the banner on the library. */
+    val syncDownloads = syncDownloadTracker.state
 
     val allSongs = songRepository.allSongs.stateIn(
         viewModelScope,

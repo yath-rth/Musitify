@@ -9,6 +9,7 @@ import com.yatharth.musitify.auth.SessionManager
 import com.yatharth.musitify.network.LibrarySync
 import com.yatharth.musitify.network.ServerConfig
 import com.yatharth.musitify.network.SessionExpiredException
+import com.yatharth.musitify.service.SyncDownloadTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +46,7 @@ class AccountViewModel @Inject constructor(
     private val sessionManager: SessionManager,
     private val serverConfig: ServerConfig,
     private val librarySync: LibrarySync,
+    syncDownloadTracker: SyncDownloadTracker,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(AccountUiState())
@@ -54,6 +56,7 @@ class AccountViewModel @Inject constructor(
     val password: StateFlow<PasswordForm> = _password.asStateFlow()
 
     val syncStatus = librarySync.status
+    val syncDownloads = syncDownloadTracker.state
 
     init {
         viewModelScope.launch {

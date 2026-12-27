@@ -108,6 +108,7 @@ class SyncController @Inject constructor(
             songRepository.downloadSongsFromSync(
                 nSongs = missingSongs,
                 record = false,
+                trackAsSync = true,
                 onProgress = onProgress
             )
         }
