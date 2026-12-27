@@ -1,6 +1,9 @@
 package com.yatharth.musitify.network
 
 import android.util.Log
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.yatharth.musitify.auth.AuthState
 import com.yatharth.musitify.auth.SessionListener
 import com.yatharth.musitify.auth.SessionManager
@@ -42,7 +45,9 @@ sealed interface SyncStatus {
 /**
  * Runs sync, one pass at a time, in the app's scope (it outlives screens). Sync isn't
  * user-driven: a pass is requested whenever a local change lands in the outbox (after a
- * short debounce), when the network comes back, and after a failure (with backoff).
+ * short debounce), on sign-in, when the app comes to the foreground, every
+ * [POLL_INTERVAL_MS] while it stays there (there's no server push), when the network comes
+ * back, and after a failure (with backoff).
  * Requests made while a pass runs are coalesced into one more pass afterwards.
  *
  * A normal pass:
@@ -97,7 +102,31 @@ class LibrarySync @Inject constructor(
 
     private val signedIn get() = sessionManager.state.value is AuthState.SignedIn
 
-    /** Starts listening for changes and connectivity. Call once, from Application.onCreate. */
+    @Volatile private var pollJob: Job? = null
+
+    /** Foreground: pull now and keep polling; background: stop polling (pushes still go out). */
+    private val foregroundObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            requestSync()
+            pollJob?.cancel()
+            pollJob = scope.launch {
+                while (true) {
+                    delay(POLL_INTERVAL_MS)
+                    requestSync()
+                }
+            }
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            pollJob?.cancel()
+            pollJob = null
+        }
+    }
+
+    /**
+     * Starts listening for changes, connectivity and the app's foreground state.
+     * Call once, on the main thread, from Application.onCreate.
+     */
     fun start() {
         if (started) return
         started = true
@@ -123,7 +152,8 @@ class LibrarySync @Inject constructor(
                     requestSync()
                 }
         }
-        requestSync()
+        // Its first onStart also covers app start.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundObserver)
     }
 
     /** Asks for a pass. Cheap and safe to call often; does nothing when signed out. */
@@ -252,6 +282,7 @@ class LibrarySync @Inject constructor(
         const val PUSH_DEBOUNCE_MS = 1_500L
         const val RETRY_BASE_MS = 5_000L
         const val RETRY_MAX_MS = 5 * 60_000L
+        const val POLL_INTERVAL_MS = 45_000L
         val CREATES = setOf(ActionType.SONG_LIKED, ActionType.PLAYLIST_CREATED)
     }
 }
