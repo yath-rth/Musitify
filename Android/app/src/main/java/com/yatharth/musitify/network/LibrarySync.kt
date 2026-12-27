@@ -10,8 +10,16 @@ import com.yatharth.musitify.data.repository.ActionRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -19,9 +27,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,7 +40,10 @@ sealed interface SyncStatus {
 }
 
 /**
- * Runs sync, one pass at a time, in the app's scope (it outlives screens).
+ * Runs sync, one pass at a time, in the app's scope (it outlives screens). Sync isn't
+ * user-driven: a pass is requested whenever a local change lands in the outbox (after a
+ * short debounce), when the network comes back, and after a failure (with backoff).
+ * Requests made while a pass runs are coalesced into one more pass afterwards.
  *
  * A normal pass:
  *  1. push likes and new playlists,
@@ -45,17 +55,28 @@ sealed interface SyncStatus {
  * the server currently returns unliked songs and deleted playlists in it too; replaying the
  * action history from 0 right after the import removes those again.
  */
+@OptIn(FlowPreview::class)
 @Singleton
 class LibrarySync @Inject constructor(
     private val sessionManager: SessionManager,
     private val syncController: SyncController,
     private val actionController: ActionController,
     private val actionRepository: ActionRepository,
+    private val networkMonitor: NetworkMonitor,
 ) : SessionListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
+
+    /** Conflated: any number of requests during a pass become exactly one pass after it. */
+    private val requests = Channel<Unit>(Channel.CONFLATED)
+
+    /** Set by sign-in; the next pass is a first pass. Kept until one succeeds. */
+    private val pendingFirstPass = AtomicReference<SignInKind?>(null)
+
     @Volatile private var current: Job? = null
+    @Volatile private var retryJob: Job? = null
+    @Volatile private var failures = 0
+    @Volatile private var started = false
 
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
@@ -64,46 +85,112 @@ class LibrarySync @Inject constructor(
     private val _results = MutableSharedFlow<SyncStatus>(extraBufferCapacity = 4)
     val results: SharedFlow<SyncStatus> = _results.asSharedFlow()
 
+    /** Local changes not on the server yet. */
+    val pendingChanges: StateFlow<Int> =
+        actionRepository.pendingCount.stateIn(scope, SharingStarted.Eagerly, 0)
+
+    val online: StateFlow<Boolean> get() = networkMonitor.online
+
     init {
         sessionManager.listener = this
     }
 
     private val signedIn get() = sessionManager.state.value is AuthState.SignedIn
 
-    /** Starts a normal sync unless one is already running. Does nothing when signed out. */
-    fun sync() {
-        if (!signedIn || current?.isActive == true) return
-        launchExclusive { regularPass() }
+    /** Starts listening for changes and connectivity. Call once, from Application.onCreate. */
+    fun start() {
+        if (started) return
+        started = true
+        networkMonitor.start()
+
+        scope.launch {
+            for (request in requests) runNextPass()
+        }
+        // Push local changes shortly after they're made (debounced so a burst goes as one).
+        scope.launch {
+            actionRepository.pendingCount
+                .filter { it > 0 }
+                .debounce(PUSH_DEBOUNCE_MS)
+                .collect { requestSync() }
+        }
+        // Back online: whatever queued up while offline goes out now.
+        scope.launch {
+            networkMonitor.online
+                .drop(1)
+                .filter { it }
+                .collect {
+                    failures = 0
+                    requestSync()
+                }
+        }
+        requestSync()
     }
 
+    /** Asks for a pass. Cheap and safe to call often; does nothing when signed out. */
+    fun requestSync() {
+        if (signedIn) requests.trySend(Unit)
+    }
+
+    /** Kept for callers that want a pass now; same as [requestSync]. */
+    fun sync() = requestSync()
+
     override fun onSignedIn(kind: SignInKind) {
-        launchExclusive { firstPass(kind) }
+        failures = 0
+        pendingFirstPass.set(kind)
+        requestSync()
     }
 
     override fun onSignedOut() {
+        pendingFirstPass.set(null)
+        retryJob?.cancel()
         current?.cancel()
+        failures = 0
         _status.value = SyncStatus.Idle
     }
 
-    private fun launchExclusive(block: suspend () -> SyncStatus) {
-        current = scope.launch {
-            mutex.withLock {
-                val result = try {
-                    block()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: SessionExpiredException) {
-                    SyncStatus.Idle // SessionManager already moved to signed-out
-                } catch (e: IOException) {
-                    Log.w(TAG, "Sync failed: ${e.message}")
-                    SyncStatus.Failed(friendly(e))
-                } catch (e: Exception) {
-                    Log.e(TAG, "Sync crashed", e)
-                    SyncStatus.Failed("Sync failed: ${e.message}")
-                }
-                _status.value = result
-                if (result !is SyncStatus.Idle) _results.tryEmit(result)
+    /** Runs on the single worker coroutine, so passes never overlap. */
+    private suspend fun runNextPass() {
+        if (!signedIn) return
+        if (!networkMonitor.online.value) return // the reconnect trigger brings us back
+        retryJob?.cancel()
+        val kind = pendingFirstPass.getAndSet(null)
+        val job = scope.launch {
+            val result = try {
+                if (kind != null) firstPass(kind) else regularPass()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionExpiredException) {
+                SyncStatus.Idle // SessionManager already moved to signed-out
+            } catch (e: IOException) {
+                Log.w(TAG, "Sync failed: ${e.message}")
+                SyncStatus.Failed(friendly(e))
+            } catch (e: Exception) {
+                Log.e(TAG, "Sync crashed", e)
+                SyncStatus.Failed("Sync failed: ${e.message}")
             }
+            _status.value = result
+            if (result !is SyncStatus.Idle) _results.tryEmit(result)
+            when (result) {
+                is SyncStatus.Failed -> {
+                    if (kind != null) pendingFirstPass.compareAndSet(null, kind)
+                    scheduleRetry()
+                }
+                is SyncStatus.Done -> failures = 0
+                else -> {}
+            }
+        }
+        current = job
+        job.join()
+    }
+
+    private fun scheduleRetry() {
+        failures++
+        val delayMs = (RETRY_BASE_MS shl (failures - 1).coerceAtMost(6)).coerceAtMost(RETRY_MAX_MS)
+        Log.d(TAG, "Retrying sync in ${delayMs / 1000}s")
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(delayMs)
+            requestSync()
         }
     }
 
@@ -136,12 +223,12 @@ class LibrarySync @Inject constructor(
     }
 
     private suspend fun regularPass(): SyncStatus {
-        step("Uploading changes")
+        // Only say so when there's something to send; quiet passes leave the status alone.
+        if (actionRepository.getUnsyncedActions().isNotEmpty()) step("Uploading changes")
         val created = actionController.pushActions(types = CREATES)
         if (created > 0) syncController.adoptServerIds(syncController.fetchSnapshot())
         val rest = actionController.pushActions()
 
-        step("Fetching changes")
         val pulled = actionController.pullActions()
         if (pulled.any { it.type in CREATES }) {
             syncController.adoptServerIds(syncController.fetchSnapshot())
@@ -162,6 +249,9 @@ class LibrarySync @Inject constructor(
 
     private companion object {
         const val TAG = "LibrarySync"
+        const val PUSH_DEBOUNCE_MS = 1_500L
+        const val RETRY_BASE_MS = 5_000L
+        const val RETRY_MAX_MS = 5 * 60_000L
         val CREATES = setOf(ActionType.SONG_LIKED, ActionType.PLAYLIST_CREATED)
     }
 }

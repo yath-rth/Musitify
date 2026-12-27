@@ -16,5 +16,6 @@ class MusitifyApp : Application() {
         super.onCreate()
 
         mediaControllerRepository.connect()
+        librarySync.start()
     }
 }

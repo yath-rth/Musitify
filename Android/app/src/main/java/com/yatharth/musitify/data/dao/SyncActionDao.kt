@@ -5,12 +5,17 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy.Companion.IGNORE
 import androidx.room.Query
 import com.yatharth.musitify.data.entity.SyncAction
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SyncActionDao {
 
     @Query("SELECT * FROM Actions WHERE isSynced = 0 ORDER BY localId ASC")
     suspend fun getUnsynced(): List<SyncAction>
+
+    /** How many local changes wait to be pushed; re-emits whenever the outbox changes. */
+    @Query("SELECT COUNT(*) FROM Actions WHERE isSynced = 0")
+    fun observeUnsyncedCount(): Flow<Int>
 
     @Query("SELECT * FROM Actions ORDER BY localId ASC")
     suspend fun getAll(): List<SyncAction>
