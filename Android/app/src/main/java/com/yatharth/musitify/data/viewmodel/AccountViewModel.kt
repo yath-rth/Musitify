@@ -55,7 +55,7 @@ class AccountViewModel @Inject constructor(
     private val _password = MutableStateFlow(PasswordForm())
     val password: StateFlow<PasswordForm> = _password.asStateFlow()
 
-    val syncStatus = librarySync.status
+    val syncIndicator = librarySync.indicator
     val syncDownloads = syncDownloadTracker.state
 
     init {
@@ -69,8 +69,6 @@ class AccountViewModel @Inject constructor(
         }
         refreshDevices()
     }
-
-    fun syncNow() = librarySync.sync()
 
     fun refreshDevices() {
         _state.update { it.copy(loadingDevices = true, devicesError = null) }

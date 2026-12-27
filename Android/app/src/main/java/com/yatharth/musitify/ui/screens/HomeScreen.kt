@@ -1,6 +1,7 @@
 package com.yatharth.musitify.ui.screens
 
-import com.yatharth.musitify.network.SyncStatus
+import com.yatharth.musitify.network.SyncIndicator
+import com.yatharth.musitify.ui.elements.SyncStatusChip
 import com.yatharth.musitify.ui.elements.SyncDownloadsCard
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Login
@@ -63,7 +64,6 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -150,6 +150,7 @@ fun HomeScreen(
     val addState by addSongsViewModel.state.collectAsState()
     val downloadJobs by addSongsViewModel.jobs.collectAsState()
     val syncDownloads by homeScreenViewModel.syncDownloads.collectAsState()
+    val syncIndicator by homeScreenViewModel.syncIndicator.collectAsState()
     val songSortMode by homeScreenViewModel.songSortMode.collectAsState()
     val sleepTimerState by playbackControllerViewModel.sleepTimerState.collectAsState()
 
@@ -214,17 +215,6 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         for (message in announcements) snackbarHostState.showSnackbar(message)
     }
-    // Say how a sync went; it runs in the background so this is the only feedback.
-    LaunchedEffect(Unit) {
-        homeScreenViewModel.syncResults.collect { st -> when (st) {
-            is SyncStatus.Done -> announcements.trySend(
-                if (st.pushed == 0 && st.pulled == 0) "Library is up to date"
-                else "Synced · sent ${st.pushed}, received ${st.pulled}"
-            )
-            is SyncStatus.Failed -> announcements.trySend(st.message)
-            else -> {}
-        } }
-    }
     LaunchedEffect(previewError) {
         previewError?.let {
             announcements.trySend(it)
@@ -278,8 +268,7 @@ fun HomeScreen(
                 AppHeader(
                     tab = tab,
                     onTabSelected = { tab = it },
-                    // Signed out, the sync button leads to sign-in instead.
-                    onSync = { if (isSignedIn) homeScreenViewModel.syncLibrary() else onOpenAccount() },
+                    syncIndicator = syncIndicator,
                     isSignedIn = isSignedIn,
                     onOpenAccount = onOpenAccount,
                     onAddSongs = { showAddDialog = true }
@@ -943,13 +932,13 @@ enum class HomeTab(val label: String) { LIBRARY("LIBRARY"), STATS("STATS") }
 /**
  * Top bar: the two places in the app (Library, Stats) as tabs, plus the
  * library actions. Replaces the stats button in the player bar and the
- * floating sync button.
+ * floating sync button. Sync itself is automatic; the header only shows its status.
  */
 @Composable
 private fun AppHeader(
     tab: HomeTab,
     onTabSelected: (HomeTab) -> Unit,
-    onSync: () -> Unit,
+    syncIndicator: SyncIndicator,
     onAddSongs: () -> Unit,
     isSignedIn: Boolean,
     onOpenAccount: () -> Unit,
@@ -998,14 +987,8 @@ private fun AppHeader(
         }
 
         if (tab == HomeTab.LIBRARY) {
-            CustomButton(onClick = onSync) {
-                Icon(
-                    imageVector = Icons.Outlined.Sync,
-                    contentDescription = "Sync library",
-                    tint = cardBorder,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
+            // Sync is automatic; this just says how it's going. Tap for details.
+            SyncStatusChip(indicator = syncIndicator, onClick = onOpenAccount)
             CustomButton(onClick = onOpenAccount) {
                 Icon(
                     imageVector = if (isSignedIn) Icons.Outlined.AccountCircle else Icons.Outlined.Login,

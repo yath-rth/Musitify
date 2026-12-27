@@ -40,13 +40,13 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.yatharth.musitify.auth.DeviceInfo
 import com.yatharth.musitify.data.viewmodel.AccountViewModel
-import com.yatharth.musitify.network.SyncStatus
 import com.yatharth.musitify.ui.elements.AuthButton
 import com.yatharth.musitify.ui.elements.AuthField
 import com.yatharth.musitify.ui.elements.CustomButton
 import com.yatharth.musitify.ui.elements.MusitifyDialog
 import com.yatharth.musitify.ui.elements.ShadowBox
 import com.yatharth.musitify.ui.elements.SyncDownloadsCard
+import com.yatharth.musitify.ui.elements.syncDetail
 import com.yatharth.musitify.ui.theme.adaptiveTypography
 import com.yatharth.musitify.ui.theme.cardBorder
 import com.yatharth.musitify.ui.theme.danger
@@ -61,7 +61,7 @@ fun AccountScreen(
     viewModel: AccountViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    val syncStatus by viewModel.syncStatus.collectAsState()
+    val syncIndicator by viewModel.syncIndicator.collectAsState()
     val syncDownloads by viewModel.syncDownloads.collectAsState()
     var showPasswordDialog by remember { mutableStateOf(false) }
     var deviceToRevoke by remember { mutableStateOf<DeviceInfo?>(null) }
@@ -102,13 +102,8 @@ fun AccountScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LabelValue("SIGNED IN AS", state.username)
                     LabelValue("SERVER", state.serverUrl)
-                    LabelValue("SYNC", syncLabel(syncStatus))
-                    AuthButton(
-                        label = if (syncStatus is SyncStatus.Running) "SYNCING…" else "SYNC NOW",
-                        onClick = viewModel::syncNow,
-                        enabled = syncStatus !is SyncStatus.Running,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    // Sync is automatic; this only reports on it.
+                    LabelValue("SYNC", syncDetail(syncIndicator))
                 }
             }
 
@@ -370,13 +365,6 @@ private fun LabelValue(label: String, value: String) {
         Text(label, style = adaptiveTypography().labelSmall, color = textSecondary, fontWeight = FontWeight.ExtraLight, letterSpacing = 1.sp)
         Text(value, style = adaptiveTypography().bodyMedium, color = text, fontWeight = FontWeight.ExtraBold)
     }
-}
-
-internal fun syncLabel(status: SyncStatus): String = when (status) {
-    SyncStatus.Idle -> "Not synced yet this session"
-    is SyncStatus.Running -> status.step
-    is SyncStatus.Done -> "Up to date · sent ${status.pushed}, received ${status.pulled}"
-    is SyncStatus.Failed -> status.message
 }
 
 /** last_seen_at only updates about hourly, so keep this coarse. */

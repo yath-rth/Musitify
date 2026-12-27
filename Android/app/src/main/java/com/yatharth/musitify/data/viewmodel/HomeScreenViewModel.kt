@@ -271,10 +271,8 @@ class HomeScreenViewModel @Inject constructor(
         }
     }
 
-    val syncResults = librarySync.results
-
-    /** Push local changes, then pull other devices'. Runs in the app scope, not this screen's. */
-    fun syncLibrary() = librarySync.sync()
+    /** Sync runs by itself; this is only its status, for the top bar. */
+    val syncIndicator = librarySync.indicator
 
     fun reorderSongsInPlaylist(fromIndex: Int, toIndex: Int) {
         val playlistId = _playlistId.value ?: return

@@ -20,14 +20,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -41,6 +39,15 @@ sealed interface SyncStatus {
     data class Running(val step: String) : SyncStatus
     data class Done(val pushed: Int, val pulled: Int) : SyncStatus
     data class Failed(val message: String) : SyncStatus
+}
+
+/** What the UI shows about sync; derived from the pass status, connectivity and the outbox. */
+sealed interface SyncIndicator {
+    data object SignedOut : SyncIndicator
+    data object Synced : SyncIndicator
+    data class Syncing(val step: String) : SyncIndicator
+    data class Offline(val pending: Int) : SyncIndicator
+    data class Retrying(val message: String, val pending: Int) : SyncIndicator
 }
 
 /**
@@ -88,15 +95,26 @@ class LibrarySync @Inject constructor(
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
-    /** Each finished pass (Done or Failed), once, for toasts. Not replayed to new screens. */
-    private val _results = MutableSharedFlow<SyncStatus>(extraBufferCapacity = 4)
-    val results: SharedFlow<SyncStatus> = _results.asSharedFlow()
-
     /** Local changes not on the server yet. */
     val pendingChanges: StateFlow<Int> =
         actionRepository.pendingCount.stateIn(scope, SharingStarted.Eagerly, 0)
 
     val online: StateFlow<Boolean> get() = networkMonitor.online
+
+    /** One passive status for the UI ("Synced", "Offline · 3 pending", ...). */
+    val indicator: StateFlow<SyncIndicator> = combine(
+        sessionManager.state, _status, networkMonitor.online, pendingChanges
+    ) { auth, status, online, pending ->
+        when {
+            auth !is AuthState.SignedIn -> SyncIndicator.SignedOut
+            status is SyncStatus.Running -> SyncIndicator.Syncing(status.step)
+            !online -> SyncIndicator.Offline(pending)
+            status is SyncStatus.Failed -> SyncIndicator.Retrying(status.message, pending)
+            pending > 0 -> SyncIndicator.Syncing("Sending ${pending} change${if (pending == 1) "" else "s"}")
+            status is SyncStatus.Idle -> SyncIndicator.Syncing("Connecting")
+            else -> SyncIndicator.Synced
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, SyncIndicator.SignedOut)
 
     init {
         sessionManager.listener = this
@@ -163,9 +181,6 @@ class LibrarySync @Inject constructor(
         if (signedIn) requests.trySend(Unit)
     }
 
-    /** Kept for callers that want a pass now; same as [requestSync]. */
-    fun sync() = requestSync()
-
     override fun onSignedIn(kind: SignInKind) {
         failures = 0
         pendingFirstPass.set(kind)
@@ -202,7 +217,6 @@ class LibrarySync @Inject constructor(
                 SyncStatus.Failed("Sync failed: ${e.message}")
             }
             _status.value = result
-            if (result !is SyncStatus.Idle) _results.tryEmit(result)
             when (result) {
                 is SyncStatus.Failed -> {
                     if (kind != null) pendingFirstPass.compareAndSet(null, kind)
