@@ -25,6 +25,7 @@ import com.yatharth.musitify.engine.DownloadLibrary
 import com.yatharth.musitify.engine.EnginePaths
 import com.yatharth.musitify.engine.PreviewPlayer
 import com.yatharth.musitify.engine.engineModule
+import com.yatharth.musitify.data.dao.SyncActionDao
 import com.yatharth.musitify.network.SyncManager
 import com.yatharth.musitify.network.syncModule
 import com.yatharth.musitify.platform.AppPaths
@@ -50,9 +51,13 @@ val repositoryModule = module {
     // App-wide sync runner (own scope). Uses whichever SyncGateway wins (syncModule overrides the no-op).
     single {
         // Signed-in state lives in syncModule; without it (some tests) sync isn't gated.
-        SyncManager(get(), get(), get(), isSignedIn = {
-            getKoin().getOrNull<SessionManager>()?.state?.value?.let { it is AuthState.SignedIn } ?: true
-        })
+        SyncManager(
+            get(), get(), get(),
+            isSignedIn = {
+                getKoin().getOrNull<SessionManager>()?.state?.value?.let { it is AuthState.SignedIn } ?: true
+            },
+            pendingChanges = get<SyncActionDao>().getUnsyncedCount(),
+        )
     }
     single { YouTubeSearchRepository() }
     single {
