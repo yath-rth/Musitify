@@ -53,6 +53,7 @@ class AccountViewModel(
     val password: StateFlow<PasswordForm> = _password.asStateFlow()
 
     val syncStatus = syncManager.status
+    val pendingChanges = syncManager.pending
 
     init {
         viewModelScope.launch {
@@ -64,10 +65,6 @@ class AccountViewModel(
             }
         }
         refreshDevices()
-    }
-
-    fun syncNow() {
-        syncManager.sync()
     }
 
     fun refreshDevices() {

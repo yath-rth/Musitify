@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yatharth.musitify.auth.DeviceInfo
 import com.yatharth.musitify.data.viewmodel.AccountViewModel
-import com.yatharth.musitify.network.SyncManager
 import com.yatharth.musitify.network.SyncStatus
 import com.yatharth.musitify.ui.theme.accentColor3
 import com.yatharth.musitify.ui.theme.danger
@@ -59,6 +58,7 @@ fun AccountDialog(
 ) {
     val state by viewModel.state.collectAsState()
     val syncStatus by viewModel.syncStatus.collectAsState()
+    val pendingChanges by viewModel.pendingChanges.collectAsState()
     var page by remember { mutableStateOf<AccountPage>(AccountPage.Main) }
 
     LaunchedEffect(state.message) {
@@ -85,12 +85,11 @@ fun AccountDialog(
                 LabelValue("SERVER", state.serverUrl)
 
                 AccountSection("SYNC")
-                Text(syncLabel(syncStatus), style = MaterialTheme.typography.bodySmall, color = textSecondary)
-                AuthButton(
-                    label = if (syncStatus.isRunning) "SYNCING…" else "SYNC NOW",
-                    onClick = viewModel::syncNow,
-                    enabled = !syncStatus.isRunning,
-                    modifier = Modifier.fillMaxWidth()
+                // Sync is automatic: changes are uploaded as they happen and the server is checked regularly.
+                Text(
+                    syncSummary(syncStatus, pendingChanges, rememberNow()) ?: "Sync starts automatically",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (syncStatus is SyncStatus.Failed) danger else textSecondary,
                 )
 
                 AccountSection("DEVICES")
@@ -282,15 +281,6 @@ private fun AccountSection(label: String) {
 @Composable
 private fun BodyText(value: String) {
     Text(value, style = MaterialTheme.typography.bodyMedium, color = text, modifier = Modifier.widthIn(max = 420.dp))
-}
-
-private fun syncLabel(status: SyncStatus): String = when (status) {
-    SyncStatus.Idle -> "Not synced yet this session"
-    is SyncStatus.Done, is SyncStatus.Failed -> SyncManager.messageFor(status) ?: ""
-    is SyncStatus.Pushing -> "Uploading changes ${status.done}/${status.total}"
-    is SyncStatus.Merging -> "Fetching your library"
-    SyncStatus.Pulling -> "Fetching changes"
-    is SyncStatus.Applying -> "Applying changes ${status.done}/${status.total}"
 }
 
 /** last_seen_at only updates about hourly, so keep this coarse. */

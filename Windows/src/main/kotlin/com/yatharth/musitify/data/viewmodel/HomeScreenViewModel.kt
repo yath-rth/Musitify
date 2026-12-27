@@ -36,8 +36,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Port of Android `HomeScreenViewModel`. Android's SyncController/ActionController are replaced by
- * the app-wide [SyncManager] (bootstrap sync is commented out on Android anyway); its progress is
- * exposed as [syncStatus] / [syncJob] and each finished run is reported in [message].
+ * the app-wide [SyncManager], which syncs on its own (no manual sync); its state is exposed as
+ * [syncStatus] / [syncJob] / [pendingChanges] for the passive indicator.
  *
  * Desktop addition: failures of fire-and-forget actions (delete/rename/remove/sync), which crash
  * the app on Android, are caught and published in [message] (clear with [clearMessage]).
@@ -56,6 +56,9 @@ class HomeScreenViewModel(
 
     /** The library-sync download job (active, else the latest one), or null. */
     val syncJob: StateFlow<DownloadJob?> = syncManager.syncJob
+
+    /** Local changes not yet on the server (sync pushes them automatically). */
+    val pendingChanges: StateFlow<Int> = syncManager.pending
 
     val allSongs: StateFlow<List<Song>> = songRepository.allSongs.stateIn(
         viewModelScope,
@@ -105,12 +108,6 @@ class HomeScreenViewModel(
 
     fun clearMessage() {
         _message.value = null
-    }
-
-    init {
-        viewModelScope.launch {
-            syncManager.results.collect { result -> SyncManager.messageFor(result)?.let { _message.value = it } }
-        }
     }
 
     fun createPlaylistWithSongs(name: String, songs: Set<Song>) {
@@ -288,24 +285,6 @@ class HomeScreenViewModel(
     /** [index] is the playlist **id** (Android naming). */
     fun deletePlaylist(index: Int) {
         launchReporting { playlistRepository.deletePlaylistById(id = index) }
-    }
-
-    /** Push + pull + queue missing downloads, in [SyncManager]'s scope. Ignored while a sync runs. */
-    fun syncLibrary() {
-        if (!syncManager.canSync()) {
-            _message.value = "Sign in to sync your library (Settings → Account)"
-            return
-        }
-        syncManager.sync()
-    }
-
-    /** Pull only. Ignored while a sync runs. */
-    fun fetchLibrary() {
-        if (!syncManager.canSync()) {
-            _message.value = "Sign in to sync your library (Settings → Account)"
-            return
-        }
-        syncManager.fetch()
     }
 
     fun reorderSongsInPlaylist(fromIndex: Int, toIndex: Int) {

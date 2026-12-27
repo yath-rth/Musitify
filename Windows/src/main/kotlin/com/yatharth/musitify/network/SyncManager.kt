@@ -246,6 +246,7 @@ class SyncManager(
         retryJob?.cancel()
         failures = 0
         current?.cancel()
+        _status.value = SyncStatus.Idle
     }
 
     private fun launchRun(block: suspend () -> SyncStatus.Done): Job? {

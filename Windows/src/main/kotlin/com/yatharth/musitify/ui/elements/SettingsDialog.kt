@@ -14,7 +14,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -52,7 +51,7 @@ import javax.swing.UIManager
 
 /**
  * Desktop-only settings dialog in the shared Tracknix dialog style:
- * sync server URL, music folder (native folder chooser), "Sync now", and
+ * sync server URL, music folder (native folder chooser), automatic sync status, and
  * read-only app version + device id. "SAVE" persists the server URL; the music
  * folder is applied as soon as it is chosen.
  */
@@ -70,6 +69,7 @@ fun SettingsDialog(
     val deviceId by settingsViewModel.deviceId.collectAsState()
     val syncStatus by homeScreenViewModel.syncStatus.collectAsState()
     val syncJob by homeScreenViewModel.syncJob.collectAsState()
+    val pendingChanges by homeScreenViewModel.pendingChanges.collectAsState()
 
     var urlInput by remember { mutableStateOf(serverUrl) }
     var urlEdited by remember { mutableStateOf(false) }
@@ -186,17 +186,9 @@ fun SettingsDialog(
 
             // ── Sync ────────────────────────────────────────────────────────
             SectionLabel("LIBRARY SYNC")
-            val syncing = syncStatus.isRunning
-            ActionButton(
-                label = if (syncing) "SYNCING…" else "SYNC NOW",
-                icon = { Icon(Icons.Outlined.Sync, contentDescription = null, tint = accentColor2) },
-                bgColor = accentColor2.copy(alpha = 0.2f),
-                color = accentColor2,
-                enabled = !syncing,
-                onClick = { homeScreenViewModel.syncLibrary() }
-            )
-            // Runs in the app-wide SyncManager: closing this dialog does not stop it.
-            SyncProgressSection(status = syncStatus, syncJob = syncJob)
+            // Automatic (app-wide SyncManager): changes are uploaded as they happen and the
+            // server is checked every minute or so; closing this dialog changes nothing.
+            SyncProgressSection(status = syncStatus, pending = pendingChanges, syncJob = syncJob)
 
             // ── About ───────────────────────────────────────────────────────
             SectionLabel("ABOUT")
