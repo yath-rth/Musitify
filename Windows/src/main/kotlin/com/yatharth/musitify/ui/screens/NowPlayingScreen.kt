@@ -85,6 +85,11 @@ import kotlin.math.ceil
 /** The player column stays phone-shaped instead of stretching across a wide window. */
 private val PlayerMaxWidth = 560.dp
 
+/** Landscape layout: record on the left, a fixed-width controls column on the right. */
+private val SideBySideMinWidth = 760.dp
+private val WidePlayerMaxWidth = 1280.dp
+private val ControlsWidth = 440.dp
+
 /**
  * Full-screen player, opened from the mini player. The record spins while
  * playing and coasts to a stop on pause, so it shows playback state at a glance.
@@ -132,182 +137,249 @@ fun NowPlayingScreen(
             },
         contentAlignment = Alignment.TopCenter
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = PlayerMaxWidth)
-                .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // ---- Header ----
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CustomButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Close player",
-                        tint = cardBorder,
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .size(28.dp)
-                    )
-                }
-                Text(
-                    text = "NOW PLAYING",
-                    color = textSecondary,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f)
-                )
-                // Balances the close button so the label sits in the centre.
-                Spacer(Modifier.width(52.dp))
-            }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Wide, short windows (a second monitor, a maximised laptop) leave
+            // little height for a stacked layout, so the record sits beside the
+            // controls there and gets almost the full height.
+            val sideBySide = maxWidth >= SideBySideMinWidth && maxWidth > maxHeight * 1.15f
 
-            // ---- Record ----
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(vertical = 16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                ShadowBox(modifier = Modifier.aspectRatio(1f)) {
-                    SpinningRecord(
+            if (sideBySide) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = WidePlayerMaxWidth)
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp, vertical = 12.dp)
+                ) {
+                    Header(onClose)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RecordCard(
+                            song = song,
+                            playing = uiState.isPlaying,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                        Column(
+                            modifier = Modifier.width(ControlsWidth),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Controls(song, uiState, sleepTimerState, onPlayPause, onPrevious, onNext, onSeek, onRepeatToggle, onShuffleToggle, onSleepTimer)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = PlayerMaxWidth)
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Header(onClose)
+                    RecordCard(
                         song = song,
                         playing = uiState.isPlaying,
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(16.dp)
+                            .padding(vertical = 16.dp)
                     )
+                    Controls(song, uiState, sleepTimerState, onPlayPause, onPrevious, onNext, onSeek, onRepeatToggle, onShuffleToggle, onSleepTimer)
+                    Spacer(Modifier.height(8.dp))
                 }
             }
+        }
+    }
+}
 
-            // ---- Title ----
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = song?.let { SongDisplay.title(it) } ?: uiState.currentTitle.orEmpty(),
-                    color = text,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                song?.let { SongDisplay.artist(it) }?.let {
-                    Text(
-                        text = it,
-                        color = textSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            SeekBar(
-                positionMs = uiState.positionMs,
-                durationMs = uiState.durationMs,
-                onSeek = onSeek
+@Composable
+private fun Header(onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CustomButton(onClick = onClose) {
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = "Close player",
+                tint = cardBorder,
+                modifier = Modifier
+                    .padding(8.dp)
+                    .size(28.dp)
             )
+        }
+        Text(
+            text = "NOW PLAYING",
+            color = textSecondary,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f)
+        )
+        // Balances the close button so the label sits in the centre.
+        Spacer(Modifier.width(52.dp))
+    }
+}
 
-            Spacer(Modifier.height(20.dp))
+/** The largest square card that fits in [modifier]'s bounds, centred. */
+@Composable
+private fun RecordCard(song: Song?, playing: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        ShadowBox(modifier = Modifier.aspectRatio(1f)) {
+            SpinningRecord(
+                song = song,
+                playing = playing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            )
+        }
+    }
+}
 
-            // ---- Transport ----
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ToggleButton(
-                    on = uiState.shuffleMode,
-                    onClick = onShuffleToggle,
-                    description = if (uiState.shuffleMode) "Shuffle, on" else "Shuffle, off"
-                ) { tint ->
-                    Icon(Icons.Outlined.Shuffle, contentDescription = null, tint = tint)
-                }
+/** Title, seek bar, transport and sleep timer. Lives in a Column. */
+@Composable
+private fun Controls(
+    song: Song?,
+    uiState: PlayerUiState,
+    sleepTimerState: SleepTimerState,
+    onPlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onRepeatToggle: () -> Unit,
+    onShuffleToggle: () -> Unit,
+    onSleepTimer: () -> Unit,
+) {
+    // ---- Title ----
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = song?.let { SongDisplay.title(it) } ?: uiState.currentTitle.orEmpty(),
+            color = text,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        song?.let { SongDisplay.artist(it) }?.let {
+            Text(
+                text = it,
+                color = textSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 
-                CustomCircularButton(onClick = onPrevious) {
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowBackIosNew,
-                        contentDescription = "Previous song",
-                        tint = cardBorder,
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .size(26.dp)
-                    )
-                }
+    Spacer(Modifier.height(20.dp))
 
-                // The main action: bigger and filled.
-                CustomCircularButton(onClick = onPlayPause, selected = true) {
-                    Icon(
-                        imageVector = if (uiState.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                        contentDescription = if (uiState.isPlaying) "Pause" else "Play",
-                        tint = itemsBg,
-                        modifier = Modifier
-                            .padding(12.dp)
-                            .size(40.dp)
-                    )
-                }
+    SeekBar(
+        positionMs = uiState.positionMs,
+        durationMs = uiState.durationMs,
+        onSeek = onSeek
+    )
 
-                CustomCircularButton(onClick = onNext) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowForwardIos,
-                        contentDescription = "Next song",
-                        tint = cardBorder,
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .size(26.dp)
-                    )
-                }
+    Spacer(Modifier.height(20.dp))
 
-                val repeatOn = uiState.repeatMode != 0
-                ToggleButton(
-                    on = repeatOn,
-                    onClick = onRepeatToggle,
-                    description = when (uiState.repeatMode) {
-                        1 -> "Repeat one, on"
-                        0 -> "Repeat, off"
-                        else -> "Repeat all, on"
-                    }
-                ) { tint ->
-                    Icon(
-                        imageVector = if (uiState.repeatMode == 1) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
-                        contentDescription = null,
-                        tint = tint
-                    )
-                }
+    // ---- Transport ----
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ToggleButton(
+            on = uiState.shuffleMode,
+            onClick = onShuffleToggle,
+            description = if (uiState.shuffleMode) "Shuffle, on" else "Shuffle, off"
+        ) { tint ->
+            Icon(Icons.Outlined.Shuffle, contentDescription = null, tint = tint)
+        }
+
+        CustomCircularButton(onClick = onPrevious) {
+            Icon(
+                imageVector = Icons.Outlined.ArrowBackIosNew,
+                contentDescription = "Previous song",
+                tint = cardBorder,
+                modifier = Modifier
+                    .padding(6.dp)
+                    .size(26.dp)
+            )
+        }
+
+        // The main action: bigger and filled.
+        CustomCircularButton(onClick = onPlayPause, selected = true) {
+            Icon(
+                imageVector = if (uiState.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                contentDescription = if (uiState.isPlaying) "Pause" else "Play",
+                tint = itemsBg,
+                modifier = Modifier
+                    .padding(12.dp)
+                    .size(40.dp)
+            )
+        }
+
+        CustomCircularButton(onClick = onNext) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ArrowForwardIos,
+                contentDescription = "Next song",
+                tint = cardBorder,
+                modifier = Modifier
+                    .padding(6.dp)
+                    .size(26.dp)
+            )
+        }
+
+        val repeatOn = uiState.repeatMode != 0
+        ToggleButton(
+            on = repeatOn,
+            onClick = onRepeatToggle,
+            description = when (uiState.repeatMode) {
+                1 -> "Repeat one, on"
+                0 -> "Repeat, off"
+                else -> "Repeat all, on"
             }
+        ) { tint ->
+            Icon(
+                imageVector = if (uiState.repeatMode == 1) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
+                contentDescription = null,
+                tint = tint
+            )
+        }
+    }
 
-            Spacer(Modifier.height(20.dp))
+    Spacer(Modifier.height(20.dp))
 
-            // ---- Sleep timer: shows time left instead of just a darker icon ----
-            CustomButton(
-                onClick = onSleepTimer,
-                bgColor = if (sleepTimerState.isActive) cardBorder else itemsBg
-            ) {
-                val tint = if (sleepTimerState.isActive) itemsBg else cardBorder
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = when {
-                            sleepTimerState.isActive && sleepTimerState.endOfSong -> "SLEEP · END OF SONG"
-                            sleepTimerState.isActive -> "SLEEP · ${sleepMinutesLeft(sleepTimerState.remainingMs)} LEFT"
-                            else -> "SLEEP TIMER"
-                        },
-                        color = tint,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+    // ---- Sleep timer: shows time left instead of just a darker icon ----
+    CustomButton(
+        onClick = onSleepTimer,
+        bgColor = if (sleepTimerState.isActive) cardBorder else itemsBg
+    ) {
+        val tint = if (sleepTimerState.isActive) itemsBg else cardBorder
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            Text(
+                text = when {
+                    sleepTimerState.isActive && sleepTimerState.endOfSong -> "SLEEP · END OF SONG"
+                    sleepTimerState.isActive -> "SLEEP · ${sleepMinutesLeft(sleepTimerState.remainingMs)} LEFT"
+                    else -> "SLEEP TIMER"
+                },
+                color = tint,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.ExtraBold
+            )
         }
     }
 }

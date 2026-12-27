@@ -8,5 +8,5 @@ data class NSong(
     val title: String,
     val artist: String,
     val url: String,
-    val downloaded_at: Long
+    val downloaded_at: Long? = null
 )

@@ -62,7 +62,8 @@ class SongRepository(
         val exists = songDao.getSongByName(downloaded.normalizedName)
         if (exists != null && exists.url.contains("legacy")) {
             songDao.updateSong(exists.copy(url = downloaded.url))
-            deleteFiles(downloaded.audioPath, downloaded.artPath ?: webpFor(downloaded.audioPath))
+            // Reused files predate this call (they may be the legacy song's own): keep them.
+            if (!downloaded.reused) deleteFiles(downloaded.audioPath, downloaded.artPath ?: webpFor(downloaded.audioPath))
             return exists.copy(url = downloaded.url)
         }
 
@@ -187,6 +188,8 @@ class SongRepository(
     suspend fun getSongsByUrl(urls: List<String>): List<Song> {
         return songDao.getSongsByUrls(urls)
     }
+
+    suspend fun getSongByUuid(uuid: String): Song? = songDao.getSongByUuid(uuid)
 
     suspend fun updateSong(song: Song, record: Boolean = true) {
         if (record) {

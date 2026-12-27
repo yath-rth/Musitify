@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class NAction(
-    @SerialName("localId") val localId: Int = 0,
+    @SerialName("localId") val localId: Long = 0,
     @SerialName("actionUuid") val uuid: String = "",
     @SerialName("type") val type: ActionType = ActionType.SONG_LIKED,
     @SerialName("songUuid") val songUuid: String? = null,

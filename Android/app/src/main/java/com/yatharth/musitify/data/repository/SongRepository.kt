@@ -7,6 +7,8 @@ import com.chaquo.python.android.AndroidPlatform
 import com.yatharth.musitify.data.dao.SongDao
 import com.yatharth.musitify.data.entity.Song
 import com.yatharth.musitify.network.model.NSong
+import com.yatharth.musitify.service.SyncDownload
+import com.yatharth.musitify.service.SyncDownloadTracker
 import com.yatharth.musitify.util.ConvertSong
 import com.yatharth.musitify.util.SongMedia
 import com.yatharth.musitify.util.SongNormalizer
@@ -33,6 +35,7 @@ class SongRepository @Inject constructor(
     private val songDao: SongDao,
     private val convertSong: ConvertSong,
     private val actionRepository: ActionRepository,
+    private val syncDownloads: SyncDownloadTracker,
     @ApplicationContext private val context: Context
 ) {
     private val TAG = "SongRepository"
@@ -50,7 +53,11 @@ class SongRepository @Inject constructor(
     ): Song? = withContext(Dispatchers.IO) {
 
         // Check to see if it is a new song or else return the existing instead of wasting time
-        // downloading a pre-existing song
+//        // downloading a pre-existing song
+//        val url = if (_url.contains("music.")) {
+//            _url.replace("music.", "")
+//        } else _url
+
         val exists = songDao.getSongByUrl(url = url)
         if (exists != null) return@withContext exists
 
@@ -115,6 +122,10 @@ class SongRepository @Inject constructor(
         nSongs: List<NSong>,
         outputDir: String = getBaseDir(),
         maxConcurrent: Int = 5,
+        // False when the songs come from the server: they're already in the account.
+        record: Boolean = true,
+        // True when sync downloads these from the account: they're listed in SyncDownloadTracker.
+        trackAsSync: Boolean = false,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Map<String, Song> = withContext(Dispatchers.IO) {
         if (!Python.isStarted()) {
@@ -127,6 +138,11 @@ class SongRepository @Inject constructor(
         val existingSongs = songDao.getSongsByUrls(urls = nSongs.map { it.url })
         val existingSongsUrls = existingSongs.map { it.url }
         val newSongs = nSongs.filter { !existingSongsUrls.contains(it.url) }
+        if (trackAsSync) {
+            syncDownloads.enqueue(newSongs.map {
+                SyncDownload(key = it.url, title = it.title.ifBlank { it.url }, artist = it.artist.ifBlank { null })
+            })
+        }
 
         val completedCount = AtomicInteger(0)
         val semaphore = Semaphore(maxConcurrent)
@@ -134,6 +150,8 @@ class SongRepository @Inject constructor(
         val songMap = newSongs.map { nSong ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
+                    if (trackAsSync) syncDownloads.started(nSong.url)
+                    val result = run download@{
                     try {
                         val downloadResult = module.callAttr("downloadSong", nSong.url, outputDir)
                         val songPath = convertSong.invoke(downloadResult)
@@ -153,7 +171,7 @@ class SongRepository @Inject constructor(
 
                             if (audioFile.exists()) audioFile.delete()
                             if (artFile.exists()) artFile.delete()
-                            return@async Pair(nSong.id, exists.copy(url = nSong.url))
+                            return@download Pair(nSong.id, exists.copy(url = nSong.url))
                         }
 
                         val song = Song(
@@ -163,7 +181,7 @@ class SongRepository @Inject constructor(
                             timeHeard = 0,
                             filePath = outputDir + File.separator + "$songPath.mp3",
                             artPath = outputDir + File.separator + "$songPath.webp",
-                            downloadedAt = nSong.downloaded_at,
+                            downloadedAt = nSong.downloaded_at ?: System.currentTimeMillis(),
                             url = nSong.url,
                             uuid = UUID.fromString(nSong.id)
                         )
@@ -182,13 +200,22 @@ class SongRepository @Inject constructor(
                         val done = completedCount.incrementAndGet()
                         onProgress(done, total)
                     }
+                    }
+                    if (trackAsSync) syncDownloads.finished(nSong.url, result != null)
+                    result
                 }
             }
-        }.awaitAll()
+        }.let { downloads ->
+            try {
+                downloads.awaitAll()
+            } finally {
+                if (trackAsSync) syncDownloads.abandon(newSongs.map { it.url })
+            }
+        }
             .filterNotNull()
             .toMap()
 
-        actionRepository.likedSongs(songMap.values.toList())
+        if (record) actionRepository.likedSongs(songMap.values.toList())
 
         val lookup = songMap + existingSongs.associateBy { it.uuid.toString() }
         return@withContext lookup
@@ -254,7 +281,8 @@ class SongRepository @Inject constructor(
         Log.d("Temp", "Completed migration like behaviour")
     }
 
-    suspend fun addSongFromSync(songUuid: String?, payload: String?) {
+    /** Downloads a song another device liked. Returns null if the download failed. */
+    suspend fun addSongFromSync(songUuid: String?, payload: String?): Song? {
         if (songUuid == null || payload == null) throw IOException("Song uuid or payload is wrong")
         val jsonObject = Json.parseToJsonElement(payload).jsonObject
         val url = jsonObject["url"]?.jsonPrimitive?.content
@@ -269,5 +297,6 @@ class SongRepository @Inject constructor(
             record = false
         )
         Log.d(TAG, "Downloaded song ${downloadedSong?.name}")
+        return downloadedSong
     }
 }

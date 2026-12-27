@@ -1,5 +1,10 @@
 package com.yatharth.musitify.ui.screens
 
+import com.yatharth.musitify.network.SyncIndicator
+import com.yatharth.musitify.ui.elements.SyncStatusChip
+import com.yatharth.musitify.ui.elements.SyncDownloadsCard
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.QueueMusic
 import com.yatharth.musitify.ui.elements.EmptyState
@@ -59,7 +64,6 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,6 +136,8 @@ import java.io.File
 @Composable
 fun HomeScreen(
     modifier: Modifier,
+    isSignedIn: Boolean = false,
+    onOpenAccount: () -> Unit = {},
     homeScreenViewModel: HomeScreenViewModel = hiltViewModel(),
     playbackControllerViewModel: PlaybackControllerViewModel = hiltViewModel(),
     addSongsViewModel: AddSongsViewModel = hiltViewModel(),
@@ -143,6 +149,8 @@ fun HomeScreen(
     val uiState by playbackControllerViewModel.uiState.collectAsState()
     val addState by addSongsViewModel.state.collectAsState()
     val downloadJobs by addSongsViewModel.jobs.collectAsState()
+    val syncDownloads by homeScreenViewModel.syncDownloads.collectAsState()
+    val syncIndicator by homeScreenViewModel.syncIndicator.collectAsState()
     val songSortMode by homeScreenViewModel.songSortMode.collectAsState()
     val sleepTimerState by playbackControllerViewModel.sleepTimerState.collectAsState()
 
@@ -260,10 +268,9 @@ fun HomeScreen(
                 AppHeader(
                     tab = tab,
                     onTabSelected = { tab = it },
-                    onSync = {
-                        homeScreenViewModel.syncLibrary()
-                        homeScreenViewModel.fetchLibrary()
-                    },
+                    syncIndicator = syncIndicator,
+                    isSignedIn = isSignedIn,
+                    onOpenAccount = onOpenAccount,
                     onAddSongs = { showAddDialog = true }
                 )
                 // Pinned in the top bar so search is reachable without scrolling.
@@ -313,6 +320,18 @@ fun HomeScreen(
                 bottom = innerPadding.calculateBottomPadding() + 8.dp
             )
         ) {
+
+            // ---- Songs sync is bringing down from the account ----
+            if (!syncDownloads.isEmpty) {
+                item(key = "sync_downloads") {
+                    SyncDownloadsCard(
+                        downloads = syncDownloads,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp)
+                    )
+                }
+            }
 
             // ---- Download queue ----
             if (visibleJobs.isNotEmpty()) {
@@ -913,14 +932,16 @@ enum class HomeTab(val label: String) { LIBRARY("LIBRARY"), STATS("STATS") }
 /**
  * Top bar: the two places in the app (Library, Stats) as tabs, plus the
  * library actions. Replaces the stats button in the player bar and the
- * floating sync button.
+ * floating sync button. Sync itself is automatic; the header only shows its status.
  */
 @Composable
 private fun AppHeader(
     tab: HomeTab,
     onTabSelected: (HomeTab) -> Unit,
-    onSync: () -> Unit,
+    syncIndicator: SyncIndicator,
     onAddSongs: () -> Unit,
+    isSignedIn: Boolean,
+    onOpenAccount: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -966,10 +987,12 @@ private fun AppHeader(
         }
 
         if (tab == HomeTab.LIBRARY) {
-            CustomButton(onClick = onSync) {
+            // Sync is automatic; this just says how it's going. Tap for details.
+            SyncStatusChip(indicator = syncIndicator, onClick = onOpenAccount)
+            CustomButton(onClick = onOpenAccount) {
                 Icon(
-                    imageVector = Icons.Outlined.Sync,
-                    contentDescription = "Sync library",
+                    imageVector = if (isSignedIn) Icons.Outlined.AccountCircle else Icons.Outlined.Login,
+                    contentDescription = if (isSignedIn) "Account" else "Sign in to sync",
                     tint = cardBorder,
                     modifier = Modifier.padding(8.dp)
                 )

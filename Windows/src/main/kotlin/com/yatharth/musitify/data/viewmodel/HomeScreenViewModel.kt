@@ -7,10 +7,12 @@ import com.yatharth.musitify.data.entity.PlaylistInfo
 import com.yatharth.musitify.data.entity.Song
 import com.yatharth.musitify.data.repository.PlaylistRepository
 import com.yatharth.musitify.data.repository.SongRepository
-import com.yatharth.musitify.data.repository.SyncGateway
 import com.yatharth.musitify.data.repository.YouTubeResult
 import com.yatharth.musitify.data.repository.YouTubeSearchRepository
+import com.yatharth.musitify.engine.DownloadJob
 import com.yatharth.musitify.engine.PreviewPlayer
+import com.yatharth.musitify.network.SyncManager
+import com.yatharth.musitify.network.SyncStatus
 import com.yatharth.musitify.ui.elements.SortMode
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import kotlinx.coroutines.CancellationException
@@ -34,7 +36,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Port of Android `HomeScreenViewModel`. Android's SyncController/ActionController are replaced by
- * [SyncGateway] (bootstrap sync is commented out on Android anyway).
+ * the app-wide [SyncManager], which syncs on its own (no manual sync); its state is exposed as
+ * [syncStatus] / [syncJob] / [pendingChanges] for the passive indicator.
  *
  * Desktop addition: failures of fire-and-forget actions (delete/rename/remove/sync), which crash
  * the app on Android, are caught and published in [message] (clear with [clearMessage]).
@@ -43,10 +46,19 @@ import kotlin.time.Duration.Companion.milliseconds
 class HomeScreenViewModel(
     private val songRepository: SongRepository,
     private val playlistRepository: PlaylistRepository,
-    private val actionController: SyncGateway,
+    private val syncManager: SyncManager,
     private val youTubeSearchRepository: YouTubeSearchRepository,
     private val previewPlayer: PreviewPlayer,
 ) : ViewModel() {
+
+    /** Live library-sync phase (push / pull / apply / done / failed). */
+    val syncStatus: StateFlow<SyncStatus> = syncManager.status
+
+    /** The library-sync download job (active, else the latest one), or null. */
+    val syncJob: StateFlow<DownloadJob?> = syncManager.syncJob
+
+    /** Local changes not yet on the server (sync pushes them automatically). */
+    val pendingChanges: StateFlow<Int> = syncManager.pending
 
     val allSongs: StateFlow<List<Song>> = songRepository.allSongs.stateIn(
         viewModelScope,
@@ -273,21 +285,6 @@ class HomeScreenViewModel(
     /** [index] is the playlist **id** (Android naming). */
     fun deletePlaylist(index: Int) {
         launchReporting { playlistRepository.deletePlaylistById(id = index) }
-    }
-
-    fun syncLibrary() {
-        launchReporting {
-            val pushed = actionController.pushActions()
-            val pulled = actionController.pullActions()
-            _message.value = "Synced: pushed $pushed, pulled $pulled"
-        }
-    }
-
-    fun fetchLibrary() {
-        launchReporting {
-            val pulled = actionController.pullActions()
-            _message.value = "Fetched: pulled $pulled"
-        }
     }
 
     fun reorderSongsInPlaylist(fromIndex: Int, toIndex: Int) {

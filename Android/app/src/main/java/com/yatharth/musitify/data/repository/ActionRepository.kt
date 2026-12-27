@@ -9,7 +9,8 @@ import com.yatharth.musitify.data.entity.ActionType
 import com.yatharth.musitify.data.entity.Song
 import com.yatharth.musitify.data.entity.SongToPlaylist
 import com.yatharth.musitify.data.entity.SyncAction
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -182,12 +183,27 @@ class ActionRepository @Inject constructor(
 
     // ---- Outbox management (used by the sync loop) ----
 
+    /** Local changes not yet on the server. LibrarySync pushes whenever this goes up. */
+    val pendingCount: Flow<Int> = syncActionDao.observeUnsyncedCount().distinctUntilChanged()
+
     suspend fun getUnsyncedActions(): List<SyncAction> = syncActionDao.getUnsynced()
 
     suspend fun markSynced(actionUuids: List<String>) {
-        //IMPORTANT: Unmark when pushing or creating a prod version
-//        if (actionUuids.isNotEmpty()) syncActionDao.markSynced(actionUuids)
+        if (actionUuids.isNotEmpty()) syncActionDao.markSynced(actionUuids)
     }
+
+    /** Drops the outbox, the history and the cursor: they belong to the previous account. */
+    suspend fun resetForNewAccount() {
+        syncActionDao.deleteAll()
+        setCursor(0L)
+    }
+
+    /** Rewrites queued actions after a local id was replaced by the server's. */
+    suspend fun remapSongUuid(oldUuid: String, newUuid: String) =
+        syncActionDao.remapSongUuid(oldUuid, newUuid)
+
+    suspend fun remapPlaylistUuid(oldUuid: String, newUuid: String) =
+        syncActionDao.remapPlaylistUuid(oldUuid, newUuid)
 
     suspend fun pruneSynced() = syncActionDao.pruneSynced()
 

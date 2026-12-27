@@ -1,5 +1,6 @@
 package com.yatharth.musitify.data.dao
 
+import java.util.UUID
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -89,4 +90,7 @@ interface PlaylistDao {
 
     @Update
     suspend fun updatePlaylist(playlist: Playlist)
+
+    @Query("UPDATE Playlist SET uuid = :uuid WHERE id = :id")
+    suspend fun updateUuid(id: Int, uuid: UUID)
 }

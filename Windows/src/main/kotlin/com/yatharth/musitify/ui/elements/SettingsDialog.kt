@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,23 +51,29 @@ import javax.swing.UIManager
 
 /**
  * Desktop-only settings dialog in the shared Tracknix dialog style:
- * sync server URL, music folder (native folder chooser), "Sync now", and
+ * sync server URL, music folder (native folder chooser), automatic sync status, and
  * read-only app version + device id. "SAVE" persists the server URL; the music
  * folder is applied as soon as it is chosen.
  */
 @Composable
-fun SettingsDialog(onDismiss: () -> Unit) {
+fun SettingsDialog(
+    onDismiss: () -> Unit,
+    signedInAs: String? = null,
+    onAccount: () -> Unit = {},
+) {
     val settingsViewModel = koinViewModel<SettingsViewModel>()
     val homeScreenViewModel = koinViewModel<HomeScreenViewModel>()
 
     val serverUrl by settingsViewModel.serverUrl.collectAsState()
     val musicDir by settingsViewModel.musicDir.collectAsState()
     val deviceId by settingsViewModel.deviceId.collectAsState()
-    val syncMessage by homeScreenViewModel.message.collectAsState()
+    val syncStatus by homeScreenViewModel.syncStatus.collectAsState()
+    val syncJob by homeScreenViewModel.syncJob.collectAsState()
+    val pendingChanges by homeScreenViewModel.pendingChanges.collectAsState()
 
     var urlInput by remember { mutableStateOf(serverUrl) }
     var urlEdited by remember { mutableStateOf(false) }
-    var syncRequested by remember { mutableStateOf(false) }
+
     var musicDirChanged by remember { mutableStateOf(false) }
 
     // The stored URL loads asynchronously; follow it until the user starts typing.
@@ -155,39 +162,33 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                 else "New downloads are saved to this folder. Existing songs stay where they are."
             )
 
-            // ── Sync ────────────────────────────────────────────────────────
-            SectionLabel("LIBRARY SYNC")
+            // ── Account ─────────────────────────────────────────────────────
+            SectionLabel("ACCOUNT")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionButton(
-                    label = "SYNC NOW",
-                    icon = { Icon(Icons.Outlined.Sync, contentDescription = null, tint = accentColor2) },
-                    bgColor = accentColor2.copy(alpha = 0.2f),
-                    color = accentColor2,
-                    onClick = {
-                        homeScreenViewModel.clearMessage()
-                        homeScreenViewModel.syncLibrary()
-                        syncRequested = true
-                    }
+                Text(
+                    text = signedInAs?.let { "Signed in as $it" } ?: "Not signed in. Sync needs an account.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = text,
+                    modifier = Modifier.weight(1f)
                 )
-                val status = syncMessage?.let { "FAILED: $it" }
-                    ?: if (syncRequested) "SYNC STARTED" else null
-                status?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (syncMessage != null) accentColor1 else accentColor2,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.2.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                ActionButton(
+                    label = if (signedInAs != null) "MANAGE…" else "SIGN IN…",
+                    icon = { Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = text) },
+                    bgColor = cardBorder.copy(alpha = 0.1f),
+                    color = text,
+                    onClick = onAccount
+                )
             }
+
+            // ── Sync ────────────────────────────────────────────────────────
+            SectionLabel("LIBRARY SYNC")
+            // Automatic (app-wide SyncManager): changes are uploaded as they happen and the
+            // server is checked every minute or so; closing this dialog changes nothing.
+            SyncProgressSection(status = syncStatus, pending = pendingChanges, syncJob = syncJob)
 
             // ── About ───────────────────────────────────────────────────────
             SectionLabel("ABOUT")
@@ -263,8 +264,13 @@ private fun ActionButton(
     bgColor: Color,
     color: Color,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
-    CustomButton(onClick = onClick, bgColor = bgColor) {
+    CustomButton(
+        onClick = { if (enabled) onClick() },
+        bgColor = bgColor,
+        modifier = if (enabled) Modifier else Modifier.alpha(0.5f),
+    ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

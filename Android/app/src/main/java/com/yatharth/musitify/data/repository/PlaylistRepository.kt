@@ -172,11 +172,15 @@ class PlaylistRepository @Inject constructor(
         return cachePlaylistCover(context, playlistId, artPaths)
     }
 
+    /**
+     * Adds relations from a sync snapshot. A song already in the playlist keeps its entry, and
+     * if the snapshot lists the same song twice, the earliest position wins.
+     */
     suspend fun addSongPlaylistRelations(relations: List<SongToPlaylist>) {
-        songToPlaylistDao.addSongsToPlaylist(relations)
+        songToPlaylistDao.addSongsToPlaylistIfAbsent(relations.sortedBy { it.position })
     }
 
-    suspend fun addSongsToPlaylist(playlist: Playlist, songs: Map<Int, Song>) {
+    suspend fun addSongsToPlaylist(playlist: Playlist, songs: Map<Int, Song>, record: Boolean = true) {
         // Validate that playlist exists
         val existingPlaylist = playlistDao.getPlaylistByName(playlist.name) ?: run {
             throw IllegalStateException("Playlist with name '$playlist.name' not found in database")
@@ -188,53 +192,40 @@ class PlaylistRepository @Inject constructor(
             throw IllegalStateException("No valid songs to add. All referenced songs may have been deleted.")
         }
 
-        if (existingPlaylist.id != playlist.id) {
-            // Use existing playlist ID instead of the one from the parameter
-            val position = songToPlaylistDao.getLastPosition(existingPlaylist.id) + 1
+        // Always use the stored playlist (the parameter may carry a stale id).
+        val target = existingPlaylist
 
-            songToPlaylistDao.addSongsToPlaylist(
-                validSongs.keys.mapIndexed { i, songId ->
-                    actionRepository.recordSongAddedToPlaylist(
-                        song = songs[songId],
-                        playlistUuid = existingPlaylist.uuid.toString(),
-                        position = position + i,
-                        added_on = System.currentTimeMillis()
-                    )
-
-                    SongToPlaylist(
-                        songId = songId,
-                        playListId = existingPlaylist.id,
-                        position = position + i,
-                        addedOn = System.currentTimeMillis(),
-                        song_uuid = songs[songId]?.uuid,
-                        playlist_uuid = existingPlaylist.uuid
-                    )
-                }
-            )
-        } else {
-            // Playlist is new or parameter was correct
-            val position = songToPlaylistDao.getLastPosition(playlist.id) + 1
-
-            songToPlaylistDao.addSongsToPlaylist(
-                validSongs.keys.mapIndexed { i, songId ->
-                    actionRepository.recordSongAddedToPlaylist(
-                        song = songs[songId],
-                        playlistUuid = playlist.uuid.toString(),
-                        position = position + i,
-                        added_on = System.currentTimeMillis(),
-                    )
-
-                    SongToPlaylist(
-                        songId = songId,
-                        playListId = playlist.id,
-                        position = position + i,
-                        addedOn = System.currentTimeMillis(),
-                        song_uuid = songs[songId]?.uuid,
-                        playlist_uuid = playlist.uuid
-                    )
-                }
-            )
+        // A song is in a playlist at most once: re-adding it (e.g. downloading the same
+        // playlist again) leaves the existing entry where it is and records no sync action.
+        val alreadyInPlaylist = songToPlaylistDao.getSongIdsInPlaylist(target.id).toSet()
+        val newSongIds = validSongs.keys.filter { it !in alreadyInPlaylist }
+        if (newSongIds.isEmpty()) {
+            Log.d(TAG, "All ${validSongs.size} songs already in '${target.name}', nothing to add")
+            return
         }
+
+        val position = songToPlaylistDao.getLastPosition(target.id) + 1
+        val now = System.currentTimeMillis()
+
+        songToPlaylistDao.addSongsToPlaylistIfAbsent(
+            newSongIds.mapIndexed { i, songId ->
+                if (record) actionRepository.recordSongAddedToPlaylist(
+                    song = songs[songId],
+                    playlistUuid = target.uuid.toString(),
+                    position = position + i,
+                    added_on = now
+                )
+
+                SongToPlaylist(
+                    songId = songId,
+                    playListId = target.id,
+                    position = position + i,
+                    addedOn = now,
+                    song_uuid = songs[songId]?.uuid,
+                    playlist_uuid = target.uuid
+                )
+            }
+        )
     }
 
     suspend fun getAllSongRelations(): List<SongToPlaylist> {
@@ -300,7 +291,7 @@ class PlaylistRepository @Inject constructor(
                     ?: 0
             } else null
 
-            addSongsToPlaylist(playlist, mapOf(song.id to song))
+            addSongsToPlaylist(playlist, mapOf(song.id to song), record = false)
         }
 
     suspend fun removeSong(songId: Int, playlistId: Int) {

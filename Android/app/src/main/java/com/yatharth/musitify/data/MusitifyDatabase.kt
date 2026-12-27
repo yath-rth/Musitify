@@ -31,7 +31,7 @@ import kotlin.jvm.java
         SyncAction::class,
         ListeningSession::class
     ],
-    version = 9
+    version = 10
 )
 @TypeConverters(UUIDConverter::class)
 abstract class MusitifyDatabase : RoomDatabase() {

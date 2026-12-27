@@ -1,5 +1,6 @@
 package com.yatharth.musitify.data.dao
 
+import java.util.UUID
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
@@ -64,4 +65,10 @@ WHERE playListId = :playlistId
 
     @Query("SELECT songId FROM SongToPlaylist WHERE playListId = :playlistId ORDER BY position")
     suspend fun getSongIdsInPlaylist(playlistId: Int): List<Int>
+
+    @Query("UPDATE SongToPlaylist SET song_uuid = :uuid WHERE songId = :songId")
+    suspend fun updateSongUuid(songId: Int, uuid: UUID)
+
+    @Query("UPDATE SongToPlaylist SET playlist_uuid = :uuid WHERE playListId = :playlistId")
+    suspend fun updatePlaylistUuid(playlistId: Int, uuid: UUID)
 }

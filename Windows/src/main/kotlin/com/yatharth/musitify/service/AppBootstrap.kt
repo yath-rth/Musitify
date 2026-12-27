@@ -27,6 +27,9 @@ suspend fun bootstrapApp(
         settingsRepository.openedApp()
     }
 
+    // Created now so sync hears about sign-in / sign-out from the start.
+    koin.getOrNull<com.yatharth.musitify.auth.SessionManager>()
+
     if (connectPlayer) koin.get<MediaControllerRepository>().connect()
 
     if (!updateYtDlp) return null

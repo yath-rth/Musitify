@@ -47,7 +47,6 @@ import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +89,7 @@ import com.yatharth.musitify.data.viewmodel.HomeScreenViewModel
 import com.yatharth.musitify.data.viewmodel.PlaybackControllerViewModel
 import com.yatharth.musitify.data.viewmodel.PlaylistDialogUiState
 import com.yatharth.musitify.data.viewmodel.YouTubeSearchState
+import com.yatharth.musitify.network.SyncStatus
 import com.yatharth.musitify.service.DownloadJob
 import com.yatharth.musitify.service.DownloadStatus
 import com.yatharth.musitify.service.DownloadType
@@ -108,10 +109,13 @@ import com.yatharth.musitify.ui.elements.RenamePlaylistDialog
 import com.yatharth.musitify.ui.elements.RenameSongDialog
 import com.yatharth.musitify.ui.elements.ReorderableSongList
 import com.yatharth.musitify.ui.elements.SettingsDialog
+import com.yatharth.musitify.ui.elements.AccountDialog
 import com.yatharth.musitify.ui.elements.ShadowBox
 import com.yatharth.musitify.ui.elements.SleepTimerDialog
 import com.yatharth.musitify.ui.elements.SongContextMenuDialog
 import com.yatharth.musitify.ui.elements.SortIcon
+import com.yatharth.musitify.ui.elements.SyncDownloadsBlock
+import com.yatharth.musitify.ui.elements.SyncStatusChip
 import com.yatharth.musitify.ui.elements.TracknixTextField
 import com.yatharth.musitify.ui.elements.display.MusicCarousel
 import com.yatharth.musitify.ui.elements.display.PlaylistCarousel
@@ -128,6 +132,7 @@ import com.yatharth.musitify.util.LinkDetector
 import com.yatharth.musitify.util.SongDisplay
 import com.yatharth.musitify.util.SongMedia.playCountOf
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -143,6 +148,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun HomeScreen(
     modifier: Modifier,
+    signedInAs: String? = null,
+    onSignIn: () -> Unit = {},
     homeScreenViewModel: HomeScreenViewModel = koinViewModel(),
     playbackControllerViewModel: PlaybackControllerViewModel = koinViewModel(),
     addSongsViewModel: AddSongsViewModel = koinViewModel(),
@@ -155,10 +162,16 @@ fun HomeScreen(
     val songSortMode by homeScreenViewModel.songSortMode.collectAsState()
     val sleepTimerState by playbackControllerViewModel.sleepTimerState.collectAsState()
     val message by homeScreenViewModel.message.collectAsState()
+    val syncStatus by homeScreenViewModel.syncStatus.collectAsState()
+    val syncJob by homeScreenViewModel.syncJob.collectAsState()
+    val pendingChanges by homeScreenViewModel.pendingChanges.collectAsState()
+    val uiScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(HomeTab.LIBRARY) }
     var url by remember { mutableStateOf("") }
@@ -217,8 +230,9 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val announcements = remember { Channel<String>(Channel.UNLIMITED) }
     LaunchedEffect(downloadJobs) {
-        downloadJobs.filter { it.status == DownloadStatus.COMPLETED }.forEach { job ->
-            announcements.trySend(completedMessage(job))
+        downloadJobs.filter { it.status == DownloadStatus.COMPLETED && !it.keepOnCard }.forEach { job ->
+            // A library download that only found songs already here says nothing.
+            if (job.type != DownloadType.SYNC || job.downloadedCount > 0) announcements.trySend(completedMessage(job))
             addSongsViewModel.dismiss(job.id)
         }
     }
@@ -231,8 +245,7 @@ fun HomeScreen(
             homeScreenViewModel.clearPreviewError()
         }
     }
-    // Background-action errors and sync results. The settings dialog shows its own
-    // sync status from the same message, so leave it alone while that dialog is open.
+    // Background-action errors. Sync state is shown by the header chip, not toasts.
     LaunchedEffect(message, showSettingsDialog) {
         val msg = message
         if (msg != null && !showSettingsDialog) {
@@ -248,7 +261,7 @@ fun HomeScreen(
     LaunchedEffect(uiState.isPlaying) {
         if (uiState.isPlaying) homeScreenViewModel.stopPreview()
     }
-    val visibleJobs = downloadJobs.filter { it.status != DownloadStatus.COMPLETED }
+    val visibleJobs = downloadJobs.filter { it.status != DownloadStatus.COMPLETED || it.keepOnCard }
 
     // Once a URL is queued, close the dialog; the queue card shows progress from here.
     LaunchedEffect(addState) {
@@ -294,9 +307,13 @@ fun HomeScreen(
                     AppHeader(
                         tab = tab,
                         onTabSelected = { tab = it },
-                        onSync = {
-                            homeScreenViewModel.syncLibrary()
-                            homeScreenViewModel.fetchLibrary()
+                        syncStatus = syncStatus,
+                        pendingChanges = pendingChanges,
+                        syncJob = syncJob,
+                        // The sync download job is in the downloads card, the list's first item.
+                        onSyncIndicatorClick = {
+                            tab = HomeTab.LIBRARY
+                            uiScope.launch { listState.animateScrollToItem(0) }
                         },
                         onAddSongs = { showAddDialog = true },
                         onSettings = { showSettingsDialog = true }
@@ -338,7 +355,6 @@ fun HomeScreen(
             if (tab == HomeTab.STATS) {
                 StatsContent(contentPadding = innerPadding)
             } else Box(modifier = Modifier.fillMaxSize()) {
-                val listState = rememberLazyListState()
                 LazyColumn(
                     state = listState,
                     modifier = modifier.fillMaxSize(),
@@ -908,7 +924,20 @@ fun HomeScreen(
 
     // Desktop: settings (gear in the header)
     if (showSettingsDialog) {
-        SettingsDialog(onDismiss = { showSettingsDialog = false })
+        SettingsDialog(
+            onDismiss = { showSettingsDialog = false },
+            signedInAs = signedInAs,
+            onAccount = {
+                showSettingsDialog = false
+                if (signedInAs != null) showAccountDialog = true else onSignIn()
+            },
+        )
+    }
+    if (showAccountDialog && signedInAs != null) {
+        AccountDialog(
+            onDismiss = { showAccountDialog = false },
+            onMessage = { announcements.trySend(it) },
+        )
     }
 }
 
@@ -927,14 +956,17 @@ private fun SectionTitle(title: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Top bar: the two places in the app (Library, Stats) as tabs, plus the
- * library actions (sync, add songs) and the desktop settings gear.
+ * Top bar: the two places in the app (Library, Stats) as tabs, the passive sync
+ * status, the add-songs action and the desktop settings gear. Sync is automatic.
  */
 @Composable
 private fun AppHeader(
     tab: HomeTab,
     onTabSelected: (HomeTab) -> Unit,
-    onSync: () -> Unit,
+    syncStatus: SyncStatus,
+    pendingChanges: Int,
+    syncJob: DownloadJob?,
+    onSyncIndicatorClick: () -> Unit,
     onAddSongs: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -984,15 +1016,15 @@ private fun AppHeader(
             }
         }
 
+        // "Synced 2 min ago", "Syncing…", "↓ 3/12", "Offline · 2 pending"; hidden while signed out.
+        SyncStatusChip(
+            status = syncStatus,
+            pending = pendingChanges,
+            syncJob = syncJob,
+            onClick = onSyncIndicatorClick,
+            modifier = Modifier.padding(end = 4.dp),
+        )
         if (tab == HomeTab.LIBRARY) {
-            CustomButton(onClick = onSync) {
-                Icon(
-                    imageVector = Icons.Outlined.Sync,
-                    contentDescription = "Sync library",
-                    tint = cardBorder,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
             CustomButton(onClick = onAddSongs, bgColor = primaryAction.copy(alpha = 0.2f)) {
                 // Download arrow, not "+", so it can't be confused with New playlist.
                 Icon(
@@ -1194,11 +1226,20 @@ private fun DownloadQueueCard(
             }
 
             visible.forEach { job ->
-                DownloadJobRow(
-                    job = job,
-                    onCancel = { onCancel(job.id) },
-                    onRetry = { onRetry(job.id) }
-                )
+                if (job.type == DownloadType.SYNC) {
+                    // Library downloads list each song rather than one opaque row.
+                    SyncDownloadsBlock(
+                        job = job,
+                        onCancel = { onCancel(job.id) },
+                        onRetry = { onRetry(job.id) }
+                    )
+                } else {
+                    DownloadJobRow(
+                        job = job,
+                        onCancel = { onCancel(job.id) },
+                        onRetry = { onRetry(job.id) }
+                    )
+                }
             }
 
             if (hiddenCount > 0 || expanded && ordered.size > COLLAPSED_ROWS) {
@@ -1224,18 +1265,25 @@ private fun DownloadJobRow(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isSync = job.type == DownloadType.SYNC
+    val counted = job.type == DownloadType.PLAYLIST || isSync
+    val failedSuffix = if (counted && job.failed > 0) " · ${job.failed} failed" else ""
     val statusText = when (job.status) {
-        DownloadStatus.QUEUED -> "Waiting in queue"
+        DownloadStatus.QUEUED ->
+            if (isSync && job.total > 0) "Waiting in queue · ${job.total} songs" else "Waiting in queue"
         DownloadStatus.RUNNING ->
-            if (job.type == DownloadType.PLAYLIST && job.total > 0)
-                "Downloading ${job.completed} of ${job.total}"
+            if (counted && job.total > 0)
+                "Downloading ${job.completed} of ${job.total}$failedSuffix"
             else "Downloading…"
         DownloadStatus.COMPLETED ->
-            if (job.type == DownloadType.PLAYLIST && job.total > 1) "Done · ${job.total} songs"
+            if (counted && (job.total > 1 || isSync)) "Done · ${job.total} songs$failedSuffix"
             else "Done"
-        DownloadStatus.FAILED -> job.error?.let { "Failed · $it" } ?: "Failed"
-        DownloadStatus.CANCELLED -> "Cancelled"
+        DownloadStatus.FAILED -> (job.error?.let { "Failed · $it" } ?: "Failed")
+        DownloadStatus.CANCELLED -> if (counted && job.total > 0) "Cancelled · ${job.completed} of ${job.total}" else "Cancelled"
     }
+    // SYNC jobs can be retried after a partial failure: only the still-missing songs download.
+    val canRetry = job.status == DownloadStatus.FAILED || job.status == DownloadStatus.CANCELLED ||
+        (isSync && job.status == DownloadStatus.COMPLETED && job.failed > 0)
 
     val statusColor = if (job.status == DownloadStatus.FAILED) text else textSecondary
 
@@ -1248,8 +1296,11 @@ private fun DownloadJobRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = job.title
-                    ?: if (job.type == DownloadType.PLAYLIST) "Playlist (getting name…)" else "Song (getting name…)",
+                text = job.title ?: when (job.type) {
+                    DownloadType.SYNC -> "Downloading from your library"
+                    DownloadType.PLAYLIST -> "Playlist (getting name…)"
+                    DownloadType.SONG -> "Song (getting name…)"
+                },
                 color = text,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
@@ -1299,7 +1350,7 @@ private fun DownloadJobRow(
                     tint = cardBorder
                 )
             }
-            job.status == DownloadStatus.FAILED || job.status == DownloadStatus.CANCELLED ->
+            canRetry ->
                 IconButton(onClick = onRetry, modifier = Modifier.handCursor()) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
@@ -1317,7 +1368,16 @@ private fun completedMessage(job: DownloadJob): String = when (job.type) {
     DownloadType.PLAYLIST ->
         "Added ${job.title ?: "playlist"} · ${Formatter.count(job.total, "song")}"
     DownloadType.SONG -> "Added ${job.title ?: "song"}"
+    DownloadType.SYNC -> "Downloaded ${Formatter.count(job.downloadedCount, "song")} from your library"
 }
+
+/** Songs of a SYNC job that are now in the library. */
+private val DownloadJob.downloadedCount: Int
+    get() = items.count { it.status == DownloadStatus.COMPLETED }
+
+/** A sync that finished with failed songs stays on the card so it can be retried. */
+private val DownloadJob.keepOnCard: Boolean
+    get() = type == DownloadType.SYNC && status == DownloadStatus.COMPLETED && failed > 0
 
 /** Short message in the app's card style, shown above the player bar. */
 @Composable

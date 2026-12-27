@@ -138,6 +138,83 @@ class EngineLogicTest {
         override suspend fun isInLibrary(url: String) = url == "owned" || url in songs
         override suspend fun persistSong(song: DownloadedSong) { songs += song.url }
         override suspend fun persistPlaylist(name: String, songUrls: List<String>) { playlist = name to songUrls }
+        val synced = Collections.synchronizedList(mutableListOf<SyncDownloadItem>())
+        override suspend fun persistSyncedSong(song: DownloadedSong, item: SyncDownloadItem) {
+            songs += song.url
+            synced += item
+        }
+    }
+
+    private fun item(url: String) = SyncDownloadItem(url, "uuid-$url", 7)
+
+    @Test
+    fun syncJobDownloadsMissingAndMergesIntoActiveJob() = runBlocking {
+        val dl = FakeDownloader()
+        val lib = FakeLibrary()
+        val q = DownloadQueue(dl, lib, { File(".") }, playlistConcurrency = 2, syncFailureCooldownMs = 60_000)
+        val gate = CompletableDeferred<Unit>().also { dl.gates["a"] = it }
+
+        assertNull(q.enqueueSync(emptyList()))
+        val id = q.enqueueSync(listOf(item("a"), item("owned"), item("a")))!!
+        withTimeout(5_000) { q.jobs.first { l -> l.any { it.id == id && it.status == DownloadStatus.RUNNING } } }
+        // A second sync while the first is active appends only the new urls to the same job.
+        assertEquals(id, q.enqueueSync(listOf(item("a"), item("b"), item("bad"))))
+        val job = q.jobs.value.single()
+        assertEquals(DownloadType.SYNC, job.type)
+        assertEquals(DownloadQueue.SYNC_TITLE, job.title)
+        assertEquals(4, job.total)
+        gate.complete(Unit)
+
+        val done = withTimeout(5_000) {
+            q.jobs.first { l -> l.any { it.id == id && !it.isActive } }
+        }.single()
+        assertEquals(DownloadStatus.COMPLETED, done.status, "partial failure still completes")
+        assertEquals(4, done.completed)
+        assertEquals(4, done.total)
+        assertEquals(1, done.failed)
+        assertEquals(setOf("a", "b"), lib.synced.map { it.url }.toSet(), "owned items are skipped")
+        assertEquals(7, lib.synced.first().downloadedAt)
+        assertEquals("uuid-a", lib.synced.first { it.url == "a" }.songUuid)
+
+        // Every song of the job is listed with its own state.
+        assertEquals(listOf("a", "owned", "b", "bad"), done.items.map { it.url })
+        assertEquals(
+            listOf(DownloadStatus.COMPLETED, DownloadStatus.COMPLETED, DownloadStatus.COMPLETED, DownloadStatus.FAILED),
+            done.items.map { it.status },
+        )
+        assertEquals("boom", done.items.last().error)
+        assertEquals("a", done.items.first().title, "title from the download when the payload had none")
+
+        // A song that just failed is not queued again by the next sync run.
+        assertNull(q.enqueueSync(listOf(item("bad"))))
+
+        // Retry of the partially failed job only re-downloads what is still missing.
+        lib.synced.clear()
+        q.retry(id)
+        val retried = withTimeout(5_000) {
+            q.jobs.first { l -> l.any { it.id == id && it.status == DownloadStatus.COMPLETED } }
+        }.first { it.id == id }
+        assertEquals(1, retried.failed)
+        assertTrue(lib.synced.isEmpty(), "nothing new downloaded on retry: ${lib.synced}")
+
+        // A finished job is not reused: a new sync creates a new job, replacing the finished one.
+        val id2 = q.enqueueSync(listOf(item("c")))!!
+        assertTrue(id2 != id)
+        withTimeout(5_000) { q.jobs.first { l -> l.any { it.id == id2 && it.status == DownloadStatus.COMPLETED } } }
+        assertEquals(listOf(id2), q.jobs.value.map { it.id })
+        q.shutdown()
+    }
+
+    @Test
+    fun syncJobFailsOnlyWhenEveryItemFails() = runBlocking {
+        val q = DownloadQueue(FakeDownloader(), FakeLibrary(), { File(".") })
+        val id = q.enqueueSync(listOf(item("bad")))!!
+        val job = withTimeout(5_000) {
+            q.jobs.first { l -> l.any { it.id == id && !it.isActive } }
+        }.single()
+        assertEquals(DownloadStatus.FAILED, job.status)
+        assertEquals(1, job.failed)
+        q.shutdown()
     }
 
     @Test
