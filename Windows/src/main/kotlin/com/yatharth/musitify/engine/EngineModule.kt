@@ -58,6 +58,8 @@ fun engineModule(paths: EnginePaths = EnginePaths.default()): Module = module {
             library = get(),
             songsDir = { paths.songsDir.apply { mkdirs() } },
             beforeJob = { updater.updateIfDue() },
+            // Sync polls often: a song that fails isn't retried on every poll.
+            syncFailureCooldownMs = 10 * 60_000L,
         )
     }
     single { AudioPlayer() }

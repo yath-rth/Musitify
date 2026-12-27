@@ -43,6 +43,8 @@ class SyncLibraryReconciler(
         var url: String? = null
         var uuid: String? = null
         var downloadedAt: Long = 0
+        var title: String? = null
+        var artist: String? = null
     }
 
     /** Liked songs (latest state) that are not in the local library, oldest like first. */
@@ -50,7 +52,12 @@ class SyncLibraryReconciler(
         likeStates()
             .filter { it.liked && it.url != null }
             .filter { state -> !isLocal(state) }
-            .map { SyncDownloadItem(url = it.url!!, songUuid = it.uuid, downloadedAt = it.downloadedAt) }
+            .map {
+                SyncDownloadItem(
+                    url = it.url!!, songUuid = it.uuid, downloadedAt = it.downloadedAt,
+                    title = it.title, artist = it.artist,
+                )
+            }
 
     /** True unless the log's latest state for this song (by uuid or url) is UNLIKED. */
     suspend fun isLiked(songUuid: String?, url: String): Boolean {
@@ -155,6 +162,8 @@ class SyncLibraryReconciler(
                     if (url != null) state.url = url
                     if (uuid != null) state.uuid = uuid
                     state.downloadedAt = payload.str("downloaded_at")?.toLongOrNull() ?: action.createdAt
+                    payload.str("title")?.takeIf { it.isNotBlank() }?.let { state.title = it }
+                    payload.str("artist")?.takeIf { it.isNotBlank() }?.let { state.artist = it }
                 }
                 else -> state.liked = false
             }

@@ -30,7 +30,25 @@ enum class DownloadType { SONG, PLAYLIST, SYNC }
  * action log ([songUuid], null when unknown) and its original `downloaded_at`.
  * Plain values so the engine stays free of Room types.
  */
-data class SyncDownloadItem(val url: String, val songUuid: String?, val downloadedAt: Long)
+data class SyncDownloadItem(
+    val url: String,
+    val songUuid: String?,
+    val downloadedAt: Long,
+    /** Title / artist from the like's payload, shown until the download reports its own. */
+    val title: String? = null,
+    val artist: String? = null,
+)
+
+/** One song of a [DownloadType.SYNC] job as the UI shows it. */
+data class SyncItemProgress(
+    val url: String,
+    val title: String?,
+    val artist: String?,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    /** yt-dlp progress 0..1 while RUNNING, null = indeterminate. */
+    val progress: Float? = null,
+    val error: String? = null,
+)
 
 enum class DownloadStatus { QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED }
 
@@ -51,6 +69,8 @@ data class DownloadJob(
      * Sync jobs: [DownloadQueue.SYNC_TITLE].
      */
     val title: String? = null,
+    /** SYNC jobs: every song of the job, in queue order. */
+    val items: List<SyncItemProgress> = emptyList(),
 ) {
     val isActive get() = status == DownloadStatus.QUEUED || status == DownloadStatus.RUNNING
 }
@@ -96,6 +116,11 @@ class DownloadQueue(
     private val playlistConcurrency: Int = 5,
     /** Optional: runs before each job (e.g. YtDlpUpdater.updateIfDue). Errors are ignored. */
     private val beforeJob: (suspend () -> Unit)? = null,
+    /**
+     * A sync song that failed is not queued again by [enqueueSync] for this long (automatic sync
+     * polls often; [retry] bypasses it). 0 = no cooldown.
+     */
+    private val syncFailureCooldownMs: Long = 0,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -109,6 +134,9 @@ class DownloadQueue(
     /** Items of each SYNC job (by job id). Guarded by [syncLock]. */
     private val syncWork = HashMap<Long, SyncWork>()
     private val syncLock = Any()
+
+    /** url → when its last sync download failed. Guarded by [syncLock]. */
+    private val syncFailedAt = HashMap<String, Long>()
 
     private class SyncWork(items: List<SyncDownloadItem>) {
         val items = items.toMutableList()
@@ -136,12 +164,23 @@ class DownloadQueue(
      * Queues songs pulled by library sync. At most one SYNC job is active: while one is
      * QUEUED/RUNNING the items it doesn't have yet (by url) are appended to it and its total grows.
      * Returns the id of the job holding the items, or null when there is nothing to download.
+     * Songs whose download failed less than [syncFailureCooldownMs] ago are left out. A new job
+     * replaces the finished SYNC jobs before it (their missing songs are in the new one anyway).
      */
     fun enqueueSync(items: List<SyncDownloadItem>): Long? {
-        val clean = items
-            .map { it.copy(url = it.url.trim()) }
-            .filter { it.url.isNotEmpty() }
-            .distinctBy { it.url }
+        synchronized(syncLock) {
+            val now = System.currentTimeMillis()
+            syncFailedAt.values.removeAll { now - it >= syncFailureCooldownMs }
+            val clean = items
+                .map { it.copy(url = it.url.trim()) }
+                .filter { it.url.isNotEmpty() && it.url !in syncFailedAt }
+                .distinctBy { it.url }
+            return enqueueSyncLocked(clean)
+        }
+    }
+
+    /** Holds (re-entrant) [syncLock]. */
+    private fun enqueueSyncLocked(clean: List<SyncDownloadItem>): Long? {
         synchronized(syncLock) {
             val active = _jobs.value.firstOrNull { it.type == DownloadType.SYNC && it.isActive }
             val work = active?.let { syncWork[it.id] }
@@ -149,7 +188,7 @@ class DownloadQueue(
                 val added = clean.filter { work.urls.add(it.url) }
                 if (added.isNotEmpty()) {
                     work.items += added
-                    update(active.id) { it.copy(total = work.items.size) }
+                    update(active.id) { it.copy(total = work.items.size, items = it.items + added.map(::progressOf)) }
                     work.signal.trySend(Unit)
                 }
                 return active.id
@@ -158,8 +197,11 @@ class DownloadQueue(
             val id = nextId.getAndIncrement()
             syncWork[id] = SyncWork(clean)
             _jobs.update { list ->
-                list + DownloadJob(
+                val superseded = list.filter { it.type == DownloadType.SYNC && !it.isActive }.map { it.id }.toSet()
+                syncWork.keys.removeAll(superseded)
+                list.filter { it.id !in superseded } + DownloadJob(
                     id = id, url = SYNC_URL, type = DownloadType.SYNC, total = clean.size, title = SYNC_TITLE,
+                    items = clean.map(::progressOf),
                 )
             }
             queue.trySend(id)
@@ -199,18 +241,19 @@ class DownloadQueue(
         if (!retryable) return
         synchronized(syncLock) {
             val work = syncWork[job.id] ?: return
+            work.items.forEach { syncFailedAt.remove(it.url) }
             val other = _jobs.value.any { it.type == DownloadType.SYNC && it.isActive && it.id != job.id }
             if (other) {
                 syncWork.remove(job.id)
                 _jobs.update { list -> list.filter { it.id != job.id } }
-                enqueueSync(work.items.toList()) // re-entrant lock
+                enqueueSyncLocked(work.items.toList())
                 return
             }
             syncWork[job.id] = SyncWork(work.items)
             update(job.id) {
                 it.copy(
                     status = DownloadStatus.QUEUED, completed = 0, total = work.items.size,
-                    error = null, failed = 0, progress = null,
+                    error = null, failed = 0, progress = null, items = work.items.map(::progressOf),
                 )
             }
         }
@@ -359,7 +402,7 @@ class DownloadQueue(
 
     companion object {
         /** Title shown for [DownloadType.SYNC] jobs. */
-        const val SYNC_TITLE = "Library sync"
+        const val SYNC_TITLE = "Downloading from your library"
 
         /** Placeholder [DownloadJob.url] of SYNC jobs (they have no single URL). */
         const val SYNC_URL = "musitify://library-sync"
@@ -400,13 +443,32 @@ class DownloadQueue(
                 launch {
                     try {
                         if (!library.isInLibrary(item.url)) {
-                            library.persistSyncedSong(downloader.downloadSong(item.url, outDir), item)
+                            updateItem(id, item.url) { it.copy(status = DownloadStatus.RUNNING) }
+                            val song = downloader.downloadSong(item.url, outDir) { p ->
+                                updateItem(id, item.url) { if (it.status == DownloadStatus.RUNNING) it.copy(progress = p) else it }
+                            }
+                            library.persistSyncedSong(song, item)
+                            updateItem(id, item.url) {
+                                it.copy(
+                                    status = DownloadStatus.COMPLETED, progress = null,
+                                    title = it.title ?: song.normalizedName, artist = it.artist ?: song.artist,
+                                )
+                            }
+                        } else {
+                            updateItem(id, item.url) { it.copy(status = DownloadStatus.COMPLETED, progress = null) }
                         }
                     } catch (e: CancellationException) {
+                        updateItem(id, item.url) { it.copy(status = DownloadStatus.CANCELLED, progress = null) }
                         throw e
                     } catch (e: Exception) {
                         System.err.println("DownloadQueue: sync download failed for ${item.url}: ${e.message}")
                         failed.incrementAndGet()
+                        if (syncFailureCooldownMs > 0) {
+                            synchronized(syncLock) { syncFailedAt[item.url] = System.currentTimeMillis() }
+                        }
+                        updateItem(id, item.url) {
+                            it.copy(status = DownloadStatus.FAILED, progress = null, error = e.message ?: "Download failed")
+                        }
                     } finally {
                         val c = completed.incrementAndGet()
                         val total = synchronized(syncLock) {
@@ -424,6 +486,13 @@ class DownloadQueue(
         if (f > 0 && f == synchronized(syncLock) { work.items.size }) {
             throw IllegalStateException(if (f == 1) "The song failed to download" else "All $f songs failed to download")
         }
+    }
+
+    private fun progressOf(item: SyncDownloadItem) =
+        SyncItemProgress(url = item.url, title = item.title, artist = item.artist)
+
+    private fun updateItem(id: Long, url: String, transform: (SyncItemProgress) -> SyncItemProgress) {
+        update(id) { job -> job.copy(items = job.items.map { if (it.url == url) transform(it) else it }) }
     }
 
     private fun update(id: Long, transform: (DownloadJob) -> DownloadJob) {

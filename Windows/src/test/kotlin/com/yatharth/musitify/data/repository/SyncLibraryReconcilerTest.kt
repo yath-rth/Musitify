@@ -69,8 +69,8 @@ class SyncLibraryReconcilerTest {
 
         assertEquals(
             listOf(
-                SyncDownloadItem("https://y/3", "s3b", 5),
-                SyncDownloadItem("https://y/1", "s1", 111),
+                SyncDownloadItem("https://y/3", "s3b", 5, title = "t", artist = "a"),
+                SyncDownloadItem("https://y/1", "s1", 111, title = "t", artist = "a"),
             ),
             reconciler.missingLikedSongs()
         )

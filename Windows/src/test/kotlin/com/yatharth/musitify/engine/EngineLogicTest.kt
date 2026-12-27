@@ -151,7 +151,7 @@ class EngineLogicTest {
     fun syncJobDownloadsMissingAndMergesIntoActiveJob() = runBlocking {
         val dl = FakeDownloader()
         val lib = FakeLibrary()
-        val q = DownloadQueue(dl, lib, { File(".") }, playlistConcurrency = 2)
+        val q = DownloadQueue(dl, lib, { File(".") }, playlistConcurrency = 2, syncFailureCooldownMs = 60_000)
         val gate = CompletableDeferred<Unit>().also { dl.gates["a"] = it }
 
         assertNull(q.enqueueSync(emptyList()))
@@ -176,10 +176,17 @@ class EngineLogicTest {
         assertEquals(7, lib.synced.first().downloadedAt)
         assertEquals("uuid-a", lib.synced.first { it.url == "a" }.songUuid)
 
-        // A finished job is not reused: a new sync creates a new job.
-        val id2 = q.enqueueSync(listOf(item("c")))!!
-        assertTrue(id2 != id)
-        withTimeout(5_000) { q.jobs.first { l -> l.any { it.id == id2 && it.status == DownloadStatus.COMPLETED } } }
+        // Every song of the job is listed with its own state.
+        assertEquals(listOf("a", "owned", "b", "bad"), done.items.map { it.url })
+        assertEquals(
+            listOf(DownloadStatus.COMPLETED, DownloadStatus.COMPLETED, DownloadStatus.COMPLETED, DownloadStatus.FAILED),
+            done.items.map { it.status },
+        )
+        assertEquals("boom", done.items.last().error)
+        assertEquals("a", done.items.first().title, "title from the download when the payload had none")
+
+        // A song that just failed is not queued again by the next sync run.
+        assertNull(q.enqueueSync(listOf(item("bad"))))
 
         // Retry of the partially failed job only re-downloads what is still missing.
         lib.synced.clear()
@@ -189,6 +196,12 @@ class EngineLogicTest {
         }.first { it.id == id }
         assertEquals(1, retried.failed)
         assertTrue(lib.synced.isEmpty(), "nothing new downloaded on retry: ${lib.synced}")
+
+        // A finished job is not reused: a new sync creates a new job, replacing the finished one.
+        val id2 = q.enqueueSync(listOf(item("c")))!!
+        assertTrue(id2 != id)
+        withTimeout(5_000) { q.jobs.first { l -> l.any { it.id == id2 && it.status == DownloadStatus.COMPLETED } } }
+        assertEquals(listOf(id2), q.jobs.value.map { it.id })
         q.shutdown()
     }
 
