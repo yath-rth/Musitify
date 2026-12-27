@@ -1,5 +1,6 @@
 package com.yatharth.musitify
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -14,10 +15,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.yatharth.musitify.auth.SessionManager
 import com.yatharth.musitify.data.appModules
 import com.yatharth.musitify.data.repository.MediaControllerRepository
 import com.yatharth.musitify.engine.AudioPlayer
 import com.yatharth.musitify.engine.DownloadQueue
+import com.yatharth.musitify.network.SyncManager
 import com.yatharth.musitify.platform.MediaKeys
 import com.yatharth.musitify.platform.MusitifyTray
 import com.yatharth.musitify.platform.SingleInstance
@@ -37,6 +40,8 @@ import org.koin.core.Koin
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import java.awt.Dimension
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import kotlin.system.exitProcess
 
 /**
@@ -56,6 +61,13 @@ fun main() {
             System.err.println("Musitify: startup bootstrap failed: $t")
         }
     }
+
+    // Automatic library sync: pushes local changes as they happen and polls the server.
+    // SessionManager is created first so sign-in/out reaches the sync runner.
+    val syncManager = runCatching {
+        koin.get<SessionManager>()
+        koin.get<SyncManager>().also { it.start() }
+    }.onFailure { System.err.println("Musitify: auto sync not started: $it") }.getOrNull()
 
     val player = koin.get<AudioPlayer>()
     val mediaKeys = MediaKeys(player).also { it.start() }
@@ -104,6 +116,16 @@ fun main() {
             },
         ) {
             LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 650) }
+            DisposableEffect(window) {
+                // Coming back to the app pulls what other devices changed meanwhile.
+                val listener = object : WindowAdapter() {
+                    override fun windowGainedFocus(e: WindowEvent?) {
+                        syncManager?.onAppFocused()
+                    }
+                }
+                window.addWindowFocusListener(listener)
+                onDispose { window.removeWindowFocusListener(listener) }
+            }
             LaunchedEffect(visible, activations) {
                 if (visible) window.toFront()
             }
